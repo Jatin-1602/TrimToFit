@@ -215,3 +215,8 @@ android/.debug.keystore
 # Packaging
 packaging/.cache/
 bin/
+
+# Android signing keys and passwords: never commit (see ANDROID_GUIDE.md)
+*.jks
+*.keystore
+*.password.txt

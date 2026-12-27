@@ -10,6 +10,8 @@ Needs a JDK 17+ (javac, keytool on PATH), Android SDK platform 35 + build-tools 
 Signing key: TRIMTOFIT_KEYSTORE (default D:/Android/keys/trimtofit-release.jks) with its password
 in the file next to it. It is created on the first build. Back both files up: updates to an
 installed app must be signed with the same key.
+
+The full guide for first-time Android developers is ANDROID_GUIDE.md in the project root.
 """
 from pathlib import Path
 import argparse

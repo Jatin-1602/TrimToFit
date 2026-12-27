@@ -1,23 +1,20 @@
 # Build and run
 
-## Android test APK
+## Android app
 
-This standalone test client uses the Android SDK command-line tools directly. It is separate from any existing Android Studio project. The Java client invokes the shared Python worker locally. It has no backend, secret configuration or API key.
+The full beginner guide is **[ANDROID_GUIDE.md](ANDROID_GUIDE.md)**. It covers the tools, building, the signing key, connecting a phone, sharing and troubleshooting. In short:
 
-Install Python 3.12, JDK 17 or 21, Android SDK Platform 35 and Build Tools 35.0.0. Put the JDK bin folder on PATH. Set ANDROID_HOME to the SDK folder. From the extracted project root, run the following commands.
-
-```sh
-python android/build.py
-python tests/check_apk.py
+```powershell
+$env:JAVA_HOME = "D:\Android\jdk-21.0.13.1+2"
+$env:PATH = "D:\Android\jdk-21.0.13.1+2\bin;D:\Android\sdk\platform-tools;$env:PATH"
+$env:ANDROID_HOME = "D:\Android\sdk"
+.venv\Scripts\python.exe android\build.py --install   # build, sign and install on the USB phone
+.venv\Scripts\python.exe tests\check_apk.py            # optional: run the APK's engine code on the PC
 ```
 
-The second command is optional. It requires local FFmpeg, FFprobe and Deno or Node and tests the code in the APK on the build computer. It cannot verify Android runtime behaviour.
-
-The build writes `android/build/TrimToFit-arm64-v8a.apk`. Use `python android/build.py --abi x86_64` for a compatible emulator, or specify `armeabi-v7a` for a 32-bit ARM device. Each invocation generates a single-architecture package. The script uses a local Android test key in `android/.debug.keystore`. Do not distribute that key or use it for production. A rebuild signed by a different key cannot update the supplied test APK in place. Save any results before uninstalling the test app. The package name is `app.trimtofit.check`.
-
-On the first build the script downloads the pinned runtime AARs and Python wheels into `android/.cache` and verifies their SHA-256 digests. Subsequent builds can reuse the cache. The APK embeds FFmpeg, FFprobe, CPython 3.12, QuickJS, yt-dlp and its EJS component. When updating yt-dlp for Android, review the matching yt-dlp-ejs version, replace both entries and hashes in WHEELS in the build script, rebuild, and repeat the device and link tests. The build packages the Python processing files directly from this tree.
-
-The Android client copies selected documents into its own cache, invokes `worker.py` with JSON on standard input, then offers preview and export via the document picker. After validation with FFprobe, ResultStore verifies the output belongs to that job and moves it to no-backup storage before scratch cleanup. The app restores the last result using a small pointer file. The package requests INTERNET for YouTube. Local editing uses app-private storage and the system file picker. Review [third-party components](android/THIRD_PARTY.md) before distribution.
+- No Android Studio is needed: a portable JDK 21 and the SDK command-line tools on D: are enough.
+- **Before each shared update**, raise `VERSION_CODE` in `android/build.py` (and the version in `trimtofit/__init__.py`).
+- **Signing key:** `D:\Android\keys\trimtofit-release.jks` with its password file next to it. Back up both. Without them no update can be installed over the existing app. They are never committed to git.
 
 ## Windows installers (release)
 

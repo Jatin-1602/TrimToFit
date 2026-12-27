@@ -1,8 +1,8 @@
 # TrimToFit 1.3
 
-A Windows audio editor. Cut and polish songs, podcasts and voice recordings on a waveform, add effects, record from a microphone, edit tags, process many files at once and save YouTube audio. It works offline except for YouTube.
+An audio editor for **Windows** and **Android**. Cut and polish songs, podcasts and voice recordings on a waveform, add effects, record from a microphone, edit tags, process many files at once and save YouTube audio. It works offline except for YouTube.
 
-## Install (for people you share it with)
+## Install on Windows (for people you share it with)
 
 Send **one** of these files from `dist\installers\`:
 
@@ -18,6 +18,14 @@ The person opens the file and clicks **Next → Install**. No admin password, Py
 If a needed part goes missing later, TrimToFit says so when it starts and offers **Install now** to download and repair it. The YouTube screen offers to install Deno if it isn't there. Every download comes from the tool's official GitHub release and is checked against a fixed SHA-256 checksum.
 
 Requirements: Windows 10 or 11, 64-bit.
+
+## Install on Android
+
+Send `dist\installers\TrimToFit-1.3.0-Android-arm64.apk` (53 MB) by WhatsApp, Drive or USB. The person opens it, allows **Install unknown apps** when asked, and taps **Install**. If Play Protect warns that the app is unknown (it isn't from the Play Store), they tap **More details → Install anyway**. Requirements: Android 8.0 or newer on a 64-bit ARM phone.
+
+On Android the app opens on **Home**: a big **Open audio or video** card, the last result, and tool cards for **Edit** (cut and effects), **Convert**, **Speed**, **Merge** and **YouTube**. Every tool works the same way: choose the file and options, tap **Preview** to listen, then **Save** to name it, pick the format and quality, and **Save to phone** or **Share**. You can also share an audio file or a YouTube link from another app to TrimToFit.
+
+Building, signing keys, connecting a phone and sharing updates are all explained step by step in the **[Android guide](ANDROID_GUIDE.md)**.
 
 ## Tools
 
@@ -67,4 +75,5 @@ To build the installers, see the [Build guide](BUILD_GUIDE.md).
 - `trimtofit/utils/deps.py`: pinned tool versions, checks and the hash-verified installer
 - `packaging/`: icon, Inno Setup script and the one-step installer build
 - `tests/`: unit tests, a GUI test (`desktop_smoke.py`) and a live YouTube test
-- `android/`: a separate Android test client that uses the same processing code (see [Build guide](BUILD_GUIDE.md) and [Test results](TEST_RESULTS.md))
+- `android/`: the Android app. Java interface in `android/src/`, the processing worker `android/worker.py` (it uses the same `trimtofit/core` code) and the build script `android/build.py`. See the [Android guide](ANDROID_GUIDE.md).
+- `dist/installers/`: finished Windows installers and the Android APK (not stored in git)
