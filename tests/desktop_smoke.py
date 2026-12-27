@@ -27,9 +27,11 @@ def main():
             if time.monotonic() > stop:
                 raise RuntimeError(f'Timeout, errors = {errors}')
             time.sleep(.02)
-    def click(action):
+    def click(action, while_running=None):
         total = len(done)
         action()
+        if while_running:
+            while_running()
         wait(lambda: len(done) > total or errors)
         if errors:
             raise RuntimeError(errors)
@@ -45,9 +47,26 @@ def main():
             app.update()
             v=app.trim_view
             v.selected_file_path = str(MediaTest.audio)
-            v.range_rows[0]['end'].ss_spin.set_val(1)
-            click(v.on_preview)
-            assert probe(done[-1])['duration_ms'] > 2800
+            end = v.range_rows[0]['end']
+            end.ss_spin.set_val(1)
+            end.ms_spin.set_val(250)
+            assert v.get_ranges_in_ms() == [(0, 1250)], v.get_ranges_in_ms()
+            end.hh_spin.set_val(99)
+            assert end.get_milliseconds() == 99 * 3600000 + 1250
+            end.hh_spin.set_val(0)
+            end.ms_spin.entry.delete(0, 'end')
+            end.ms_spin.entry.insert(0, '5000')  # typed, not yet validated
+            assert end.ms_spin.get() == 999
+            end.ms_spin.set_val(250)
+
+            def trim_locked():
+                row = v.range_rows[0]
+                for w in (v.save_btn, v.add_btn, v.keep_radio, v.remove_radio, row['remove'],
+                          row['start'].ss_spin.entry, row['end'].ms_spin.add_button):
+                    assert w.cget('state') == 'disabled', w
+            click(v.on_preview, trim_locked)
+            assert abs(probe(done[-1])['duration_ms'] - 2750) < 50, probe(done[-1])['duration_ms']
+            assert v.range_rows[0]['end'].ms_spin.entry.cget('state') == 'normal'
             click(v.on_save)
             app.select_speed_view()
             app.speed_view.selected_file_path = str(MediaTest.audio)
@@ -58,8 +77,19 @@ def main():
             app.format_view.format_combo.set('m4a')
             click(app.format_view.on_process)
             app.select_merger_view()
-            app.merger_view.selected_files=[str(MediaTest.audio),str(MediaTest.clip)]
-            click(app.merger_view.on_process)
+            m = app.merger_view
+            m.selected_files=[str(MediaTest.audio),str(MediaTest.clip)]
+            m.update_file_list_display()
+
+            def merge_locked():
+                for w in (m.merge_btn, m.add_btn, m.clear_btn):
+                    assert w.cget('state') == 'disabled', w
+                for row in m.file_list_frame.winfo_children():
+                    for w in row.winfo_children():
+                        if hasattr(w, 'cget') and isinstance(w, type(m.add_btn)):
+                            assert w.cget('state') == 'disabled', w
+            click(m.on_process, merge_locked)
+            assert m.add_btn.cget('state') == 'normal' and m.clear_btn.cget('state') == 'normal'
             app.select_downloader_view()
             v=app.dl_view
             v.url_entry.insert(0,URL)

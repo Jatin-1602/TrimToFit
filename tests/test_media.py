@@ -8,7 +8,7 @@ import threading
 import unittest
 from unittest.mock import patch
 
-from trimtofit.core.audio_processor import AudioProcessor, FORMATS, probe
+from trimtofit.core.audio_processor import AudioProcessor, FORMATS, encoder_args, probe
 from trimtofit.core.youtube import canonical_url, options
 from trimtofit.utils.system_utils import tool
 
@@ -186,3 +186,69 @@ class MediaTest(unittest.TestCase):
             server.shutdown()
             server.server_close()
             thread.join()
+
+
+class QualityTest(unittest.TestCase):
+    """Lossy output follows the source bitrate, and cover art survives edits."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.root = Path(cls.tmp.name)
+        cls.cover = cls.root / 'cover.jpg'
+        fixture(cls.cover, '-f', 'lavfi', '-i', 'color=c=red:s=64x64', '-frames:v', '1')
+        # Noise makes the encoder actually use the bitrate it is given.
+        noise = ['-f', 'lavfi', '-i', 'anoisesrc=duration=4:amplitude=0.3:sample_rate=44100']
+        cls.hq = cls.root / 'hq.mp3'
+        fixture(cls.hq, *noise, '-i', str(cls.cover), '-map', '0', '-map', '1', '-c:a', 'libmp3lame',
+                '-b:a', '320k', '-c:v', 'copy', '-disposition:v', 'attached_pic',
+                '-id3v2_version', '3', '-metadata', 'title=Song', '-metadata', 'artist=Singer')
+        cls.lq = cls.root / 'lq.mp3'
+        fixture(cls.lq, *noise, '-c:a', 'libmp3lame', '-b:a', '96k')
+        cls.wav = cls.root / 'lossless.wav'
+        fixture(cls.wav, *noise, '-ac', '2')
+        cls.engine = AudioProcessor()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def kbps(self, path):
+        return probe(path)['bitrate'] / 1000
+
+    def test_bitrate_follows_source(self):
+        trimmed = self.engine.process_audio(self.hq, self.root / 'hq_cut.mp3', [(500, 1500)])
+        self.assertAlmostEqual(self.kbps(trimmed), 320, delta=10)
+        faster = self.engine.change_speed(self.lq, self.root / 'lq_fast.mp3', 1.5)
+        self.assertAlmostEqual(self.kbps(faster), 96, delta=10)
+        # FFmpeg's AAC encoder undershoots its target, so check the request and beat the old 192k.
+        self.assertIn('320k', encoder_args('m4a', [probe(self.hq)]))
+        aac = self.engine.convert_format(self.hq, self.root / 'hq.m4a', 'm4a')
+        self.assertGreater(self.kbps(aac), 200)
+        self.assertIn('192k', encoder_args('mp3', [{'bitrate': None}]))
+
+    def test_lossless_source_capped(self):
+        mp3 = self.engine.convert_format(self.wav, self.root / 'from_wav.mp3', 'mp3')
+        self.assertAlmostEqual(self.kbps(mp3), 320, delta=10)
+
+    def test_merge_uses_best_source(self):
+        merged = self.engine.merge_audio_files([self.lq, self.hq], self.root / 'merged.mp3')
+        self.assertAlmostEqual(self.kbps(merged), 320, delta=10)
+
+    def test_cover_art_and_tags_kept(self):
+        for ext in ('mp3', 'flac', 'm4a'):
+            with self.subTest(ext=ext):
+                out = self.engine.process_audio(self.hq, self.root / f'art.{ext}', [(0, 1000)])
+                self.assertIsNotNone(probe(out)['art'])
+        tags = subprocess.run([tool('ffprobe'), '-v', 'error', '-show_entries',
+                               'format_tags=title,artist', '-of', 'default=nw=1', str(self.root / 'art.mp3')],
+                              capture_output=True, text=True, check=True).stdout
+        self.assertIn('Song', tags)
+        self.assertIn('Singer', tags)
+
+    def test_formats_without_art_still_work(self):
+        for ext in ('ogg', 'aac', 'wav'):
+            with self.subTest(ext=ext):
+                out = self.engine.convert_format(self.hq, self.root / f'noart.{ext}', ext)
+                self.assertIsNone(probe(out)['art'])
+                self.assertAlmostEqual(probe(out)['duration_ms'], 4000, delta=150)

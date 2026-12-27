@@ -16,6 +16,10 @@ FORMATS = {
     'm4a': ['-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart', '-f', 'ipod'],
     'aac': ['-c:a', 'aac', '-b:a', '192k', '-f', 'adts'],
 }
+# Lossy outputs follow the source bitrate within these limits (bits per second).
+DEFAULT_BITRATE, MIN_BITRATE, MAX_BITRATE = 192000, 64000, 320000
+# Containers that can carry cover art copied from the source.
+ART_FORMATS = {'mp3', 'flac', 'm4a'}
 
 
 def notify(callback, value):
@@ -43,7 +47,7 @@ def probe(path, video=False):
         raise ValueError(f'{path.name} is empty.')
     info = json.loads(execute([
         tool('ffprobe'), '-v', 'error', '-protocol_whitelist', 'file,pipe',
-        '-show_entries', 'stream=codec_type,codec_name,duration,sample_rate,channels:stream_disposition=attached_pic:format=duration',
+        '-show_entries', 'stream=index,codec_type,codec_name,duration,sample_rate,channels,bit_rate:stream_disposition=attached_pic:format=duration,bit_rate',
         '-of', 'json', str(path)], timeout=90))
     streams = info.get('streams', [])
     audio = next((s for s in streams if s.get('codec_type') == 'audio'), None)
@@ -56,10 +60,36 @@ def probe(path, video=False):
         try:
             ms = round(float(duration) * 1000)
             if ms > 0:
-                return dict(audio, duration_ms=ms)
+                return dict(audio, duration_ms=ms, bitrate=_audio_bitrate(audio, info, streams),
+                            art=next((s['index'] for s in streams if s.get('codec_type') == 'video'
+                                      and s.get('disposition', {}).get('attached_pic')), None))
         except (TypeError, ValueError, OverflowError):
             continue
     raise ValueError(f'Cannot read a positive duration from {path.name}.')
+
+
+def _audio_bitrate(audio, info, streams):
+    # The container bitrate includes any real video track, so only trust it for audio-only files.
+    has_video = any(s.get('codec_type') == 'video' and not s.get('disposition', {}).get('attached_pic')
+                    for s in streams)
+    for value in (audio.get('bit_rate'), None if has_video else info.get('format', {}).get('bit_rate')):
+        try:
+            bps = int(value)
+        except (TypeError, ValueError):
+            continue
+        if bps > 0:
+            return bps
+    return None
+
+
+def encoder_args(ext, sources):
+    """Codec options for ext, with the bitrate matched to the best source."""
+    args = list(FORMATS[ext])
+    if '-b:a' in args:
+        rates = [s['bitrate'] for s in sources if s.get('bitrate')]
+        bps = max(MIN_BITRATE, min(MAX_BITRATE, max(rates))) if rates else DEFAULT_BITRATE
+        args[args.index('-b:a') + 1] = f'{bps // 1000}k'
+    return args
 
 
 def normalized(ranges, duration):
@@ -75,7 +105,7 @@ def normalized(ranges, duration):
     return merged
 
 
-def render(paths, output, filters, progress):
+def render(paths, output, filters, progress, sources=()):
     dest = Path(output).absolute()
     ext = dest.suffix[1:].lower()
     if ext not in FORMATS:
@@ -87,8 +117,21 @@ def render(paths, output, filters, progress):
     with tempfile.TemporaryDirectory(prefix='.trim-', dir=dest.parent) as work:
         staged = Path(work) / ('audio.' + ext)
         notify(progress, .35)
-        execute(args + filters + ['-vn', '-sn', '-dn', '-map_chapters', '-1'] +
-                FORMATS[ext] + [str(staged)])
+        codec = encoder_args(ext, sources)
+        tail = ['-sn', '-dn', '-map_chapters', '-1'] + codec + [str(staged)]
+        art = sources[0].get('art') if sources else None
+        if art is not None and ext in ART_FORMATS:
+            keep_art = ['-map', f'0:{art}', '-c:v', 'copy', '-disposition:v:0', 'attached_pic']
+            if ext == 'mp3':
+                keep_art += ['-id3v2_version', '3']
+            try:
+                execute(args + filters + keep_art + tail)
+            except RuntimeError:
+                # Some pictures cannot go into some containers. Keep the audio rather than fail.
+                Path(staged).unlink(missing_ok=True)
+                execute(args + filters + ['-vn'] + tail)
+        else:
+            execute(args + filters + ['-vn'] + tail)
         notify(progress, .9)
         probe(staged)
         actual = publish(staged, dest)
@@ -110,7 +153,8 @@ class AudioProcessor:
     def process_audio(self, input_path, output_path, remove_ranges_ms,
                       keep_selected_ranges=False, progress_callback=None):
         notify(progress_callback, .05)
-        total = probe(input_path)['duration_ms']
+        source = probe(input_path)
+        total = source['duration_ms']
         ranges = (normalized(remove_ranges_ms, total) if keep_selected_ranges
                   else self.invert_ranges(remove_ranges_ms, total))
         if not ranges:
@@ -123,23 +167,23 @@ class AudioProcessor:
             graph.append(f'[in{i}]atrim=start={start/1000:.3f}{until},asetpts=PTS-STARTPTS[p{i}]')
         graph.append(''.join(f'[p{i}]' for i in range(count)) + f'concat=n={count}:v=0:a=1[out]')
         return render([input_path], output_path, ['-filter_complex', ';'.join(graph), '-map', '[out]'],
-                      progress_callback)
+                      progress_callback, [source])
 
     def change_speed(self, input_path, output_path, speed_factor, progress_callback=None):
         if not math.isfinite(speed_factor) or not 0.5 <= speed_factor <= 2:
             raise ValueError('Choose a speed between 0.5× and 2×.')
         notify(progress_callback, .05)
-        probe(input_path)
+        source = probe(input_path)
         return render([input_path], output_path, ['-map', '0:a:0', '-af', f'atempo={speed_factor}'],
-                      progress_callback)
+                      progress_callback, [source])
 
     def convert_format(self, input_path, output_path, target_format, progress_callback=None):
         fmt = target_format.lower()
         if fmt not in FORMATS or Path(output_path).suffix.lower() != '.' + fmt:
             raise ValueError('The output extension must match a supported audio format.')
         notify(progress_callback, .05)
-        probe(input_path)
-        return render([input_path], output_path, ['-map', '0:a:0'], progress_callback)
+        source = probe(input_path)
+        return render([input_path], output_path, ['-map', '0:a:0'], progress_callback, [source])
 
     def merge_audio_files(self, input_paths, output_path, progress_callback=None):
         paths = list(input_paths)
@@ -156,7 +200,7 @@ class AudioProcessor:
         graph.append(''.join(f'[p{i}]' for i in range(len(paths))) +
                      f'concat=n={len(paths)}:v=0:a=1[out]')
         return render(paths, output_path, ['-filter_complex', ';'.join(graph), '-map', '[out]'],
-                      progress_callback)
+                      progress_callback, sources)
 
     def download_audio_from_youtube(self, youtube_url, output_folder, progress_callback=None):
         return self.download_youtube(youtube_url, output_folder, 'mp3', progress_callback)

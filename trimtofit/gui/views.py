@@ -238,7 +238,8 @@ class TrimView(BaseView):
         remove_btn.grid(row=0, column=3, padx=(10, 5))
 
         self.range_rows.append(
-            {"frame": row_frame, "start": start_input, "end": end_input}
+            {"frame": row_frame, "start": start_input, "end": end_input,
+             "remove": remove_btn}
         )
 
     def remove_range_row(self, frame_to_remove):
@@ -304,6 +305,12 @@ class TrimView(BaseView):
         self.save_btn.configure(state=state)
         self.select_btn.configure(state=state)
         self.add_btn.configure(state=state)
+        self.remove_radio.configure(state=state)
+        self.keep_radio.configure(state=state)
+        for row in self.range_rows:
+            row["start"].set_state(state)
+            row["end"].set_state(state)
+            row["remove"].configure(state=state)
 
     def processing_finished(self, success, message_or_path, is_preview):
         self.set_ui_state("normal")
@@ -515,6 +522,7 @@ class MergerView(BaseView):
     def __init__(self, master, processor: AudioProcessor, **kwargs):
         super().__init__(master, processor, **kwargs)
         self.selected_files: List[str] = []
+        self.busy = False
 
         self.grid_rowconfigure(2, weight=1)  # Listbox expands
         self.grid_columnconfigure(0, weight=1)
@@ -613,6 +621,7 @@ class MergerView(BaseView):
                 text_color="red",
                 hover_color=("gray90", "gray20"),
                 command=lambda i=idx: self.remove_file(i),
+                state="disabled" if self.busy else "normal",
             )
             del_btn.pack(side="right", padx=5)
 
@@ -623,7 +632,7 @@ class MergerView(BaseView):
             )
             return
 
-        self.merge_btn.configure(state="disabled")
+        self.set_busy(True)
         self.status_label.configure(text="Merging...", text_color="#3B8ED0")
 
         sources = self.selected_files.copy()
@@ -631,8 +640,15 @@ class MergerView(BaseView):
         self.start_job(lambda progress: self.processor.merge_audio_files(sources, output, progress),
                        self.processing_finished)
 
+    def set_busy(self, busy):
+        self.busy = busy
+        state = "disabled" if busy else "normal"
+        for button in (self.merge_btn, self.add_btn, self.clear_btn):
+            button.configure(state=state)
+        self.update_file_list_display()
+
     def processing_finished(self, success, message_or_path, is_preview=False):
-        self.merge_btn.configure(state="normal")
+        self.set_busy(False)
         if success:
             self.status_label.configure(
                 text=f"Saved: {message_or_path}", text_color="green"

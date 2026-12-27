@@ -15,6 +15,7 @@ class Spinbox(ctk.CTkFrame):
         min_val: int = 0,
         max_val: int = 100,
         step_size: int = 1,
+        digits: int = 2,
         command: Callable[[int], None] = None,
         **kwargs,
     ):
@@ -22,6 +23,7 @@ class Spinbox(ctk.CTkFrame):
         self.min_val = min_val
         self.max_val = max_val
         self.step_size = step_size
+        self.digits = digits
         self.command = command
 
         self.configure(fg_color=("gray78", "gray28"))
@@ -39,7 +41,7 @@ class Spinbox(ctk.CTkFrame):
             justify="center",
         )
         self.entry.grid(row=0, column=0, padx=(3, 3), pady=3, sticky="ew")
-        self.entry.insert(0, f"{min_val:02d}")
+        self.entry.insert(0, f"{min_val:0{digits}d}")
         self.entry.bind("<FocusOut>", self.validate)
         self.entry.bind("<Return>", self.validate)
 
@@ -96,7 +98,7 @@ class Spinbox(ctk.CTkFrame):
 
     def set_val(self, val: int):
         self.entry.delete(0, "end")
-        self.entry.insert(0, f"{val:02d}")
+        self.entry.insert(0, f"{val:0{self.digits}d}")
         if self.command:
             self.command(val)
 
@@ -109,9 +111,13 @@ class Spinbox(ctk.CTkFrame):
         except ValueError:
             self.set_val(self.min_val)
 
+    def set_state(self, state: str):
+        for widget in (self.entry, self.add_button, self.subtract_button):
+            widget.configure(state=state)
+
     def get(self) -> int:
         try:
-            return int(self.entry.get())
+            return max(self.min_val, min(int(self.entry.get()), self.max_val))
         except ValueError:
             return self.min_val
 
@@ -131,26 +137,37 @@ class TimeInputFrame(ctk.CTkFrame):
         self.grid_columnconfigure((0, 2, 4), weight=0)  # Spinboxes
         self.grid_columnconfigure((1, 3), weight=0)  # Separators
 
-        # Hours (0-24) - Clamped usually, or loop 23->0
-        self.hh_spin = Spinbox(self, width=80, min_val=0, max_val=24)
+        # Hours (0-99), enough for long recordings
+        self.hh_spin = Spinbox(self, width=60, min_val=0, max_val=99)
         self.hh_spin.grid(row=0, column=0, padx=2)
 
         # Sep
         ctk.CTkLabel(self, text=":", font=("Roboto", 16, "bold")).grid(row=0, column=1)
 
         # Minutes (0-59)
-        self.mm_spin = Spinbox(self, width=80, min_val=0, max_val=59)
+        self.mm_spin = Spinbox(self, width=60, min_val=0, max_val=59)
         self.mm_spin.grid(row=0, column=2, padx=2)
 
         # Sep
         ctk.CTkLabel(self, text=":", font=("Roboto", 16, "bold")).grid(row=0, column=3)
 
         # Seconds (0-59)
-        self.ss_spin = Spinbox(self, width=80, min_val=0, max_val=59)
+        self.ss_spin = Spinbox(self, width=60, min_val=0, max_val=59)
         self.ss_spin.grid(row=0, column=4, padx=2)
+
+        # Sep
+        ctk.CTkLabel(self, text=".", font=("Roboto", 16, "bold")).grid(row=0, column=5)
+
+        # Milliseconds (0-999). Arrows step by 100 ms; type any value.
+        self.ms_spin = Spinbox(self, width=70, min_val=0, max_val=999, step_size=100, digits=3)
+        self.ms_spin.grid(row=0, column=6, padx=2)
+
+    def set_state(self, state: str):
+        for spin in (self.hh_spin, self.mm_spin, self.ss_spin, self.ms_spin):
+            spin.set_state(state)
 
     def get_milliseconds(self) -> int:
         h = self.hh_spin.get()
         m = self.mm_spin.get()
         s = self.ss_spin.get()
-        return ((h * 3600) + (m * 60) + s) * 1000
+        return ((h * 3600) + (m * 60) + s) * 1000 + self.ms_spin.get()
