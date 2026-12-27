@@ -6,6 +6,7 @@ import subprocess
 import tempfile
 import time
 
+from trimtofit.core.effects import SMOOTH_MS
 from trimtofit.utils.file_utils import publish
 from trimtofit.utils.system_utils import tool
 
@@ -40,8 +41,10 @@ def check_cancel(cancel):
         raise Cancelled()
 
 
-def execute(cmd, timeout=None, cancel=None):
-    """Run a tool and return its output. cancel is an optional threading.Event that stops it."""
+def execute(cmd, timeout=None, cancel=None, want_stderr=False):
+    """Run a tool and return its output (and stderr if want_stderr).
+
+    cancel is an optional threading.Event that stops it."""
     check_cancel(cancel)
     proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                             stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace",
@@ -62,7 +65,7 @@ def execute(cmd, timeout=None, cancel=None):
                 raise RuntimeError('Timed out reading the media file.')
     if proc.returncode:
         raise RuntimeError(err.strip()[-1200:] or 'Media processing failed.')
-    return out
+    return (out, err) if want_stderr else out
 
 
 def probe(path, video=False):
@@ -203,7 +206,13 @@ class AudioProcessor:
         return result
 
     def process_audio(self, input_path, output_path, remove_ranges_ms,
-                      keep_selected_ranges=False, progress_callback=None, **options):
+                      keep_selected_ranges=False, progress_callback=None, effects=None,
+                      **options):
+        """Cut, then apply effects (an Effects object) in one pass.
+
+        With no ranges in remove mode the whole file is kept, so this also applies
+        effects to a whole file.
+        """
         notify(progress_callback, .05)
         source = probe(input_path)
         total = source['duration_ms']
@@ -212,14 +221,73 @@ class AudioProcessor:
         if not ranges:
             raise ValueError('This selection leaves no audio. Adjust the ranges or change mode.')
         count = len(ranges)
+        smooth = effects is not None and effects.smooth_cuts
         graph = ['[0:a:0]asetpts=N/SR/TB,asplit=' + str(count) +
                  ''.join(f'[in{i}]' for i in range(count))]
         for i, (start, end) in enumerate(ranges):
             until = '' if end == total else f':end={end/1000:.3f}'
-            graph.append(f'[in{i}]atrim=start={start/1000:.3f}{until},asetpts=PTS-STARTPTS[p{i}]')
-        graph.append(''.join(f'[p{i}]' for i in range(count)) + f'concat=n={count}:v=0:a=1[out]')
-        return render([input_path], output_path, ['-filter_complex', ';'.join(graph), '-map', '[out]'],
+            fades = ''
+            length = end - start
+            if smooth and length > 4 * SMOOTH_MS:
+                fades = (f',afade=t=in:st=0:d={SMOOTH_MS/1000:.3f}'
+                         f',afade=t=out:st={(length - SMOOTH_MS)/1000:.3f}:d={SMOOTH_MS/1000:.3f}')
+            graph.append(f'[in{i}]atrim=start={start/1000:.3f}{until},'
+                         f'asetpts=PTS-STARTPTS{fades}[p{i}]')
+        extra = []
+        chain = []
+        if effects is not None and effects.active():
+            kept = sum(end - start for start, end in ranges)
+            chain, extra = effects.chain(kept, int(source.get('channels') or 2),
+                                         int(source.get('sample_rate') or 44100))
+        joined = ''.join(f'[p{i}]' for i in range(count)) + f'concat=n={count}:v=0:a=1'
+        graph.append(joined + ('[cat];[cat]' + ','.join(chain) + '[out]' if chain else '[out]'))
+        return render([input_path], output_path,
+                      ['-filter_complex', ';'.join(graph), '-map', '[out]'] + extra,
                       progress_callback, [source], **options)
+
+    def export_parts(self, input_path, ranges_ms, folder, stem, ext, progress_callback=None,
+                     effects=None, cancel=None, **options):
+        """Save each range as its own file: <stem>_part01.<ext>, ... Returns the paths."""
+        ranges = sorted(ranges_ms)
+        if not ranges:
+            raise ValueError('Add at least one selection to export.')
+        width = max(2, len(str(len(ranges))))
+        paths = []
+        for i, rng in enumerate(ranges):
+            check_cancel(cancel)
+
+            def part_progress(value, i=i):
+                notify(progress_callback, (i + value) / len(ranges))
+            out = Path(folder) / f'{stem}_part{i + 1:0{width}d}.{ext}'
+            paths.append(self.process_audio(input_path, out, [rng], True, part_progress,
+                                            effects=effects, cancel=cancel, **options))
+        return paths
+
+    def find_silence(self, input_path, threshold_db=-40., min_ms=500, pad_ms=100, cancel=None):
+        """Quiet stretches as [(start_ms, end_ms)], shrunk by pad_ms on each side."""
+        duration = probe(input_path)['duration_ms']
+        _, err = execute([tool('ffmpeg'), '-hide_banner', '-nostdin', '-v', 'info', '-i',
+                          str(Path(input_path).resolve()), '-map', '0:a:0', '-af',
+                          f'silencedetect=noise={threshold_db:g}dB:d={min_ms / 1000:.3f}',
+                          '-f', 'null', '-'], cancel=cancel, want_stderr=True)
+        found, start = [], None
+        for line in err.splitlines():
+            if 'silence_start:' in line:
+                start = max(0., float(line.split('silence_start:')[1].split()[0]))
+            elif 'silence_end:' in line and start is not None:
+                end = float(line.split('silence_end:')[1].split()[0])
+                found.append((start, end))
+                start = None
+        if start is not None:   # silent until the end
+            found.append((start, duration / 1000))
+        ranges = []
+        for a, b in found:
+            a_ms = round(a * 1000) + (pad_ms if a > 0 else 0)
+            b_ms = round(b * 1000) - (pad_ms if round(b * 1000) < duration else 0)
+            b_ms = min(b_ms, duration)
+            if b_ms - a_ms >= 20:
+                ranges.append((a_ms, b_ms))
+        return ranges
 
     def change_speed(self, input_path, output_path, speed_factor, progress_callback=None,
                      **options):
@@ -239,20 +307,41 @@ class AudioProcessor:
         source = probe(input_path)
         return render([input_path], output_path, ['-map', '0:a:0'], progress_callback, [source], **options)
 
-    def merge_audio_files(self, input_paths, output_path, progress_callback=None, **options):
+    def merge_audio_files(self, input_paths, output_path, progress_callback=None, gap_ms=0,
+                          crossfade_ms=0, **options):
+        """Join files in order. gap_ms adds silence between them; crossfade_ms overlaps them."""
         paths = list(input_paths)
         if len(paths) < 2:
             raise ValueError('Select at least two files.')
+        if gap_ms < 0 or crossfade_ms < 0 or (gap_ms and crossfade_ms):
+            raise ValueError('Choose either a gap or a crossfade.')
         sources = []
         for i, path in enumerate(paths):
             notify(progress_callback, .3 * i / len(paths))
             sources.append(probe(path))
+        if crossfade_ms:
+            for i, src in enumerate(sources):
+                needed = crossfade_ms * (1 if i in (0, len(sources) - 1) else 2)
+                if src['duration_ms'] <= needed:
+                    raise ValueError(f'{Path(paths[i]).name} is too short for a '
+                                     f'{crossfade_ms / 1000:g} s crossfade.')
         rate = min(48000, int(sources[0]['sample_rate']))
         layout = 'mono' if all(s['channels'] == 1 for s in sources) else 'stereo'
-        graph = [f'[{i}:a:0]aresample={rate},aformat=channel_layouts={layout},asetpts=N/SR/TB[p{i}]'
-                 for i in range(len(paths))]
-        graph.append(''.join(f'[p{i}]' for i in range(len(paths))) +
-                     f'concat=n={len(paths)}:v=0:a=1[out]')
+        n = len(paths)
+        graph = []
+        for i in range(n):
+            pad = f',apad=pad_dur={gap_ms / 1000:.3f}' if gap_ms and i < n - 1 else ''
+            graph.append(f'[{i}:a:0]aresample={rate},aformat=channel_layouts={layout},'
+                         f'asetpts=N/SR/TB{pad}[p{i}]')
+        if crossfade_ms:
+            last = 'p0'
+            for i in range(1, n):
+                label = 'out' if i == n - 1 else f'x{i}'
+                graph.append(f'[{last}][p{i}]acrossfade=d={crossfade_ms / 1000:.3f}'
+                             f':c1=tri:c2=tri[{label}]')
+                last = label
+        else:
+            graph.append(''.join(f'[p{i}]' for i in range(n)) + f'concat=n={n}:v=0:a=1[out]')
         return render(paths, output_path, ['-filter_complex', ';'.join(graph), '-map', '[out]'],
                       progress_callback, sources, **options)
 
