@@ -1,5 +1,7 @@
 package app.trimtofit;
 
+import android.content.ClipboardManager;
+import android.content.Context;
 import android.view.View;
 import android.widget.*;
 import java.util.ArrayList;
@@ -8,51 +10,56 @@ import org.json.JSONObject;
 
 /** Save one YouTube video as audio, or as video with sound. */
 final class YouTubeScreen extends Screen {
+    private static final String[] KINDS = {"MP3", "M4A", "FLAC", "WAV", "Video"};
     private EditText url;
-    private Spinner format, quality;
-    private Button run;
+    private int kind = 0;
+    private Page page;
 
     YouTubeScreen(MainActivity a) { super(a); }
 
     @Override View build() {
-        LinearLayout body = ui.column();
-        LinearLayout card = ui.card();
-        card.addView(ui.hint("YouTube link"));
-        url = ui.input("Paste a video or Shorts link", false);
-        ui.add(card, url, 4);
-        LinearLayout labels = ui.row();
-        ui.cell(labels, ui.hint("Save as"), 1);
-        ui.cell(labels, ui.hint("Quality"), 1);
-        ui.add(card, labels, 12);
+        page = new Page("YouTube", "Save a video's audio, or the video");
+        page.body.addView(ui.caption("Video link"));
         LinearLayout row = ui.row();
-        format = ui.spinner(concat("MP3", new String[]{"M4A", "WAV", "FLAC", "OGG", "AAC", "Video + audio"}), 0);
-        quality = ui.spinner(QUALITY, 0);
-        ui.cell(row, format, 1);
-        ui.cell(row, quality, 1);
-        ui.add(card, row, 4);
-        ui.add(body, card, 0);
-        ui.add(body, ui.hint("Use only videos you have permission to download. Playlists and live "
-                + "streams are not supported."), 10);
-        run = ui.primary("Download", this::download);
-        ui.add(body, run, 14);
-        return page(body);
+        url = ui.input("Paste a video or Shorts link", false);
+        ui.cell(row, url, 1);
+        ui.cell(row, ui.iconText("paste", "Paste", false, this::paste), 0);
+        ui.add(page.body, row, 6);
+        ui.add(page.body, ui.section("Save as"), Ui.GAP);
+        ui.add(page.body, ui.chips(KINDS, 0, i -> kind = i), 12);
+        ui.add(page.body, ui.caption("Use only videos you have permission to download."), Ui.GAP);
+        ui.cell(page.bottom, ui.primary("Download", this::download), 1);
+        return page.root;
     }
 
-    @Override void busy(boolean on) {
-        if (run == null) return;
-        for (View v : new View[]{url, format, quality, run}) v.setEnabled(!on);
+    /** Fill in a link shared from the YouTube app. */
+    void setLink(String link) {
+        view();
+        url.setText(link);
+    }
+
+    private void paste() {
+        ClipboardManager cm = (ClipboardManager) a.getSystemService(Context.CLIPBOARD_SERVICE);
+        if (cm != null && cm.hasPrimaryClip() && cm.getPrimaryClip().getItemCount() > 0) {
+            CharSequence text = cm.getPrimaryClip().getItemAt(0).coerceToText(a);
+            if (text != null) url.setText(text.toString().trim());
+        } else {
+            a.toast("Nothing to paste. Copy a link in YouTube: Share › Copy link.");
+        }
     }
 
     private void download() {
         String link = url.getText().toString().trim();
-        if (link.isEmpty()) { a.toast("Paste a YouTube link first."); return; }
+        if (!link.matches("(?i).*(youtube\\.com|youtu\\.be)/.+")) {
+            a.toast("Paste a YouTube video link (youtube.com or youtu.be).");
+            return;
+        }
         try {
-            String choice = format.getSelectedItem().toString();
             JSONObject job = new JSONObject().put("mode", "youtube").put("url", link)
-                    .put("format", choice.startsWith("Video") ? "video" : choice.toLowerCase(Locale.US));
-            int bitrate = BITRATES[quality.getSelectedItemPosition()];
-            if (bitrate > 0) job.put("bitrate", bitrate);
-            a.run("Checking video…", job, new ArrayList<>(), r -> a.toast("Downloaded. Tap Save as… to keep it."));
+                    .put("format", kind == 4 ? "video" : KINDS[kind].toLowerCase(Locale.US));
+            a.run("Checking video…", job, new ArrayList<>(), r -> a.showResult(false));
         } catch (Exception e) { a.error(e); }
     }
+
+    @Override void busy(boolean on) { if (page != null) page.bottom.setAlpha(on ? .5f : 1); }
 }

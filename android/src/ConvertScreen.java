@@ -4,70 +4,60 @@ import android.view.View;
 import android.widget.*;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Locale;
 import org.json.JSONObject;
 
-/** Convert a file, or pull the sound out of a video. Also changes speed. */
+/** Change the format, or pull the sound out of a video. */
 final class ConvertScreen extends Screen {
+    private static final String[] HINTS = {"Plays everywhere", "Good for iPhone and Apple Music",
+            "Full quality, large file", "Lossless, smaller than WAV", "Open format, small files", "Small, for streaming"};
     private MainActivity.Picked file;
-    private TextView name, speedLabel;
-    private SeekBar speed;
-    private Output output;
-    private Button choose, run;
+    private LinearLayout fileRow;
+    private final SaveSheet.Choice choice = new SaveSheet.Choice();
+    private TextView hint;
+    private Page page;
 
     ConvertScreen(MainActivity a) { super(a); }
 
     @Override View build() {
-        LinearLayout body = ui.column();
-        LinearLayout card = ui.card();
-        choose = ui.primary("Choose audio or video", () -> a.pick(false, list -> {
+        page = new Page("Convert", "Change format or get a video's sound");
+        fileRow = fileCard("Choose a file", this::choose);
+        page.body.addView(fileRow);
+        ui.add(page.body, ui.section("Convert to"), Ui.GAP);
+        choice.format = 0;
+        hint = ui.caption(HINTS[0]);
+        ui.add(page.body, ui.chips(FORMATS, 0, i -> { choice.format = i; hint.setText(HINTS[i]); }), 12);
+        ui.add(page.body, hint, 10);
+        ui.add(page.body, ui.caption("Quality and the file name are chosen when you save."), Ui.GAP);
+        previewSaveBar(page, () -> { if (ready()) preview("Converting…", choice, inputs(), this::job); },
+                () -> { if (ready()) save("Converting…", choice, false, false, file.name, inputs(), this::job); });
+        return page.root;
+    }
+
+    private void choose() {
+        a.pick(false, list -> {
             file = list.get(0);
-            name.setText(file.name);
-        }));
-        card.addView(choose);
-        name = ui.hint("No file chosen");
-        ui.add(card, name, 6);
-        output = new Output(card, false, 14);
-        speedLabel = ui.text("Speed: 1.00x (unchanged)", 15, Ui.TEXT, false);
-        ui.add(card, speedLabel, 14);
-        speed = ui.seek(30, 10);
-        speed.setTooltipText("Faster or slower without changing the pitch");
-        speed.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-            public void onProgressChanged(SeekBar s, int v, boolean u) {
-                double f = .5 + v * .05;
-                speedLabel.setText(String.format(Locale.US, "Speed: %.2fx%s", f, v == 10 ? " (unchanged)" : ""));
-            }
-            public void onStartTrackingTouch(SeekBar s) {}
-            public void onStopTrackingTouch(SeekBar s) {}
+            choice.name = stem(file.name);
+            Ui.setRow(fileRow, file.name, "Tap to choose another file", "");
         });
-        ui.add(card, speed, 0);
-        ui.add(body, card, 0);
-        ui.add(body, ui.hint("MP3 plays everywhere. M4A suits iPhones. FLAC and WAV keep full quality "
-                + "but are large. Quality 'Match source' avoids bigger files without a benefit."), 10);
-        run = ui.primary("Convert", this::convert);
-        ui.add(body, run, 14);
-        return page(body);
     }
 
-    @Override void busy(boolean on) {
-        if (run == null) return;
-        choose.setEnabled(!on);
-        run.setEnabled(!on);
-        speed.setEnabled(!on);
-        output.enable(!on);
+    private boolean ready() {
+        if (file == null) { a.toast("Choose a file first."); return false; }
+        return true;
     }
 
-    private void convert() {
-        if (file == null) { a.toast("Choose a file first."); return; }
-        try {
-            double factor = Math.round((.5 + speed.getProgress() * .05) * 100) / 100.0;
-            JSONObject job = new JSONObject().put("title", file.name);
-            if (factor != 1.0) job.put("mode", "speed").put("speed", factor).put("suffix", "_speed");
-            else job.put("mode", "convert");
-            output.apply(job, file.name);
-            List<Object> inputs = new ArrayList<>();
-            inputs.add(file);
-            a.run("Converting…", job, inputs, r -> a.toast("Done. Play it or tap Save as…"));
-        } catch (Exception e) { a.error(e); }
+    private List<Object> inputs() {
+        List<Object> list = new ArrayList<>();
+        list.add(file);
+        return list;
     }
+
+    private JSONObject job(SaveSheet.Choice c) throws Exception {
+        JSONObject job = new JSONObject().put("mode", "convert").put("title", file.name)
+                .put("format", c.ext(false, file.name));
+        if (c.bitrate() > 0) job.put("bitrate", c.bitrate());
+        return job;
+    }
+
+    @Override void busy(boolean on) { if (page != null) page.bottom.setAlpha(on ? .5f : 1); }
 }

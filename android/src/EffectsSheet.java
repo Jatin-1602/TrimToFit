@@ -1,28 +1,29 @@
 package app.trimtofit;
 
-import android.app.AlertDialog;
+import android.app.Dialog;
+import android.view.View;
 import android.widget.*;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import org.json.JSONObject;
 
-/** The Effects panel: same options as the desktop app. Values are kept between openings. */
+/** Effects in a grouped accordion: each row shows its value and opens its control when tapped. */
 final class EffectsSheet {
-    static final String[] NORMALIZE = {"Off", "Streaming (-14 LUFS)", "Podcast (-16 LUFS)", "Broadcast (-23 LUFS)"};
+    static final String[] NORMALIZE = {"Off", "Streaming −14", "Podcast −16", "Broadcast −23"};
     static final double[] NORMALIZE_LUFS = {0, -14, -16, -23};
     static final String[] NOISE = {"Off", "Light", "Medium", "Strong"};
-    static final String[] EQ = {"Off", "Bass boost", "Treble boost", "Voice clarity", "Low cut (rumble)"};
+    static final String[] EQ = {"Off", "Bass boost", "Treble boost", "Voice clarity", "Low cut"};
     static final String[] EQ_KEYS = {"off", "bass", "treble", "voice", "lowcut"};
-    static final String[] CHANNELS = {"Keep", "Mono", "Swap left/right"};
+    static final String[] CHANNELS = {"Keep", "Mono", "Swap L/R"};
     static final String[] CHANNEL_KEYS = {"keep", "mono", "swap"};
     static final String[] RATES = {"Keep", "44100 Hz", "48000 Hz", "22050 Hz"};
     static final int[] RATE_VALUES = {0, 44100, 48000, 22050};
 
-    // current values
     double gain = 0, pitch = 0, tempo = 1, fadeIn = 0, fadeOut = 0;
     int normalize = 0, noise = 0, eq = 0, channels = 0, rate = 0;
     boolean echo, reverse, smooth;
+    private final List<View> openPanels = new ArrayList<>();
 
     boolean active() { return !summary().isEmpty(); }
 
@@ -32,7 +33,7 @@ final class EffectsSheet {
         if (normalize > 0) on.add("Normalise " + (int) NORMALIZE_LUFS[normalize] + " LUFS");
         if (noise > 0) on.add("Noise reduction " + NOISE[noise].toLowerCase(Locale.US));
         if (pitch != 0) on.add(String.format(Locale.US, "Pitch %+.1f", pitch));
-        if (tempo != 1) on.add(String.format(Locale.US, "Speed %.2fx", tempo));
+        if (tempo != 1) on.add(String.format(Locale.US, "Speed %.2f×", tempo));
         if (eq > 0) on.add(EQ[eq]);
         if (echo) on.add("Echo");
         if (reverse) on.add("Reverse");
@@ -63,105 +64,122 @@ final class EffectsSheet {
         return fx;
     }
 
-    /** Open the panel; onDone runs after the user taps Done. */
+    void reset() {
+        gain = pitch = fadeIn = fadeOut = 0;
+        tempo = 1;
+        normalize = noise = eq = channels = rate = 0;
+        echo = reverse = smooth = false;
+    }
+
+    // ------------------------------------------------------------------ sheet
     void open(MainActivity a, Runnable onDone) {
         Ui ui = a.ui;
+        openPanels.clear();
         LinearLayout body = ui.column();
-        body.setPadding(ui.dp(18), ui.dp(8), ui.dp(18), ui.dp(8));
-        SeekBar gainBar = slider(ui, body, "Volume", 80, (int) Math.round((gain + 20) * 2),
-                v -> String.format(Locale.US, "%+.1f dB", v / 2.0 - 20), "Louder or quieter");
-        SeekBar pitchBar = slider(ui, body, "Pitch", 48, (int) Math.round((pitch + 12) * 2),
-                v -> String.format(Locale.US, "%+.1f semitones", v / 2.0 - 12), "Higher or lower notes, same speed");
-        SeekBar tempoBar = slider(ui, body, "Speed", 30, (int) Math.round((tempo - .5) / .05),
-                v -> String.format(Locale.US, "%.2fx", .5 + v * .05), "Faster or slower, same pitch");
-        LinearLayout fades = ui.row();
-        EditText in = ui.input("0", true), out = ui.input("0", true);
-        in.setText(fadeIn == 0 ? "" : String.valueOf(fadeIn));
-        out.setText(fadeOut == 0 ? "" : String.valueOf(fadeOut));
-        in.setHint("Fade in (s)");
-        out.setHint("Fade out (s)");
-        ui.cell(fades, in, 1);
-        ui.cell(fades, out, 1);
-        ui.add(body, ui.hint("Fades, in seconds"), 12);
-        ui.add(body, fades, 4);
-        CheckBox smoothBox = ui.check("Smooth cuts (no clicks at joins)", smooth);
-        ui.add(body, smoothBox, 4);
-        Spinner normalizeBox = labelled(ui, body, "Normalise loudness", NORMALIZE, normalize);
-        Spinner noiseBox = labelled(ui, body, "Noise reduction", NOISE, noise);
-        Spinner eqBox = labelled(ui, body, "EQ", EQ, eq);
-        Spinner channelBox = labelled(ui, body, "Channels", CHANNELS, channels);
-        Spinner rateBox = labelled(ui, body, "Sample rate", RATES, rate);
-        LinearLayout checks = ui.row();
-        CheckBox echoBox = ui.check("Echo", echo), reverseBox = ui.check("Reverse", reverse);
-        ui.cell(checks, echoBox, 1);
-        ui.cell(checks, reverseBox, 1);
-        ui.add(body, checks, 8);
-        ScrollView scroll = new ScrollView(a);
-        scroll.addView(body);
+        Dialog[] sheet = new Dialog[1];
 
-        AlertDialog dialog = new AlertDialog.Builder(a, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-                .setTitle("Effects").setView(scroll)
-                .setNegativeButton("Reset", null)
-                .setPositiveButton("Done", null).create();
-        dialog.setOnShowListener(d -> {
-            dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener(v -> {
-                gainBar.setProgress(40); pitchBar.setProgress(24); tempoBar.setProgress(10);
-                in.setText(""); out.setText(""); smoothBox.setChecked(false);
-                normalizeBox.setSelection(0); noiseBox.setSelection(0); eqBox.setSelection(0);
-                channelBox.setSelection(0); rateBox.setSelection(0);
-                echoBox.setChecked(false); reverseBox.setChecked(false);
-            });
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
-                double fi = seconds(in), fo = seconds(out);
-                if (fi < 0 || fo < 0) { a.toast("Fades must be numbers of seconds, like 1.5"); return; }
-                gain = gainBar.getProgress() / 2.0 - 20;
-                pitch = pitchBar.getProgress() / 2.0 - 12;
-                tempo = Math.round((.5 + tempoBar.getProgress() * .05) * 100) / 100.0;
-                fadeIn = fi; fadeOut = fo;
-                smooth = smoothBox.isChecked();
-                normalize = normalizeBox.getSelectedItemPosition();
-                noise = noiseBox.getSelectedItemPosition();
-                eq = eqBox.getSelectedItemPosition();
-                channels = channelBox.getSelectedItemPosition();
-                rate = rateBox.getSelectedItemPosition();
-                echo = echoBox.isChecked();
-                reverse = reverseBox.isChecked();
-                dialog.dismiss();
-                onDone.run();
-            });
+        group(ui, body, "Loudness", true);
+        accordion(ui, body, "Volume", () -> gain == 0 ? "Off" : String.format(Locale.US, "%+.1f dB", gain),
+                row -> slider(ui, 80, (int) Math.round((gain + 20) * 2), v -> {
+                    gain = v / 2.0 - 20; return String.format(Locale.US, "%+.1f dB", gain); }, row));
+        accordion(ui, body, "Normalise", () -> NORMALIZE[normalize],
+                row -> ui.chips(NORMALIZE, normalize, i -> { normalize = i; Ui.setRow(row, null, null, NORMALIZE[i]); }));
+
+        group(ui, body, "Clean up", false);
+        accordion(ui, body, "Noise reduction", () -> NOISE[noise],
+                row -> ui.chips(NOISE, noise, i -> { noise = i; Ui.setRow(row, null, null, NOISE[i]); }));
+        Switch smoothBox = ui.toggle("Smooth cuts (no clicks at joins)", smooth);
+        smoothBox.setOnCheckedChangeListener((b, on) -> smooth = on);
+        ui.add(body, smoothBox, 6);
+
+        group(ui, body, "Tone", false);
+        accordion(ui, body, "EQ", () -> EQ[eq],
+                row -> ui.chips(EQ, eq, i -> { eq = i; Ui.setRow(row, null, null, EQ[i]); }));
+        accordion(ui, body, "Pitch", () -> pitch == 0 ? "Off" : String.format(Locale.US, "%+.1f st", pitch),
+                row -> slider(ui, 48, (int) Math.round((pitch + 12) * 2), v -> {
+                    pitch = v / 2.0 - 12; return pitch == 0 ? "Off" : String.format(Locale.US, "%+.1f st", pitch); }, row));
+
+        group(ui, body, "Time", false);
+        accordion(ui, body, "Speed", () -> tempo == 1 ? "Normal" : String.format(Locale.US, "%.2f×", tempo),
+                row -> slider(ui, 30, (int) Math.round((tempo - .5) / .05), v -> {
+                    tempo = Math.round((.5 + v * .05) * 100) / 100.0;
+                    return tempo == 1 ? "Normal" : String.format(Locale.US, "%.2f×", tempo); }, row));
+        accordion(ui, body, "Fade in", () -> fadeIn == 0 ? "Off" : String.format(Locale.US, "%.1f s", fadeIn),
+                row -> ui.stepper(fadeIn, .5, 0, 30, v -> v == 0 ? "Off" : String.format(Locale.US, "%.1f s", v),
+                        v -> { fadeIn = v; Ui.setRow(row, null, null, v == 0 ? "Off" : String.format(Locale.US, "%.1f s", v)); }));
+        accordion(ui, body, "Fade out", () -> fadeOut == 0 ? "Off" : String.format(Locale.US, "%.1f s", fadeOut),
+                row -> ui.stepper(fadeOut, .5, 0, 30, v -> v == 0 ? "Off" : String.format(Locale.US, "%.1f s", v),
+                        v -> { fadeOut = v; Ui.setRow(row, null, null, v == 0 ? "Off" : String.format(Locale.US, "%.1f s", v)); }));
+
+        LinearLayout advanced = ui.column();
+        TextView advHead = ui.text("Advanced  ›", 15, Ui.ACCENT, true);
+        advHead.setPadding(0, ui.dp(14), 0, ui.dp(8));
+        advHead.setOnClickListener(v -> {
+            boolean show = advanced.getVisibility() != View.VISIBLE;
+            advanced.setVisibility(show ? View.VISIBLE : View.GONE);
+            advHead.setText(show ? "Advanced  ⌄" : "Advanced  ›");
         });
-        dialog.show();
+        ui.add(body, advHead, Ui.GAP - 10);
+        boolean anyAdvanced = echo || reverse || channels > 0 || rate > 0;
+        advanced.setVisibility(anyAdvanced ? View.VISIBLE : View.GONE);
+        if (anyAdvanced) advHead.setText("Advanced  ⌄");
+        Switch echoBox = ui.toggle("Echo", echo);
+        echoBox.setOnCheckedChangeListener((b, on) -> echo = on);
+        advanced.addView(echoBox);
+        Switch reverseBox = ui.toggle("Reverse (play backwards)", reverse);
+        reverseBox.setOnCheckedChangeListener((b, on) -> reverse = on);
+        advanced.addView(reverseBox);
+        accordion(ui, advanced, "Channels", () -> CHANNELS[channels],
+                row -> ui.chips(CHANNELS, channels, i -> { channels = i; Ui.setRow(row, null, null, CHANNELS[i]); }));
+        accordion(ui, advanced, "Sample rate", () -> RATES[rate],
+                row -> ui.chips(RATES, rate, i -> { rate = i; Ui.setRow(row, null, null, RATES[i]); }));
+        body.addView(advanced);
+
+        ui.add(body, ui.primary("Done", () -> sheet[0].dismiss()), Ui.GAP);
+        sheet[0] = ui.sheet("Effects", body, "Reset", () -> {
+            reset();
+            sheet[0].setOnDismissListener(null);
+            sheet[0].dismiss();
+            open(a, onDone);
+        });
+        sheet[0].setOnDismissListener(d -> onDone.run());
+        sheet[0].show();
     }
 
-    private static double seconds(EditText e) {
-        String t = e.getText().toString().trim().replace(',', '.');
-        if (t.isEmpty()) return 0;
-        try {
-            double v = Double.parseDouble(t);
-            return v >= 0 && v <= 600 ? v : -1;
-        } catch (NumberFormatException x) { return -1; }
+    interface Value { String text(); }
+    interface Control { View make(LinearLayout row); }
+    interface Slide { String moved(int v); }
+
+    private void group(Ui ui, LinearLayout body, String title, boolean first) {
+        ui.add(body, ui.text(title, 13, Ui.MUTED, true), first ? 4 : Ui.GAP - 6);
     }
 
-    interface Label { String text(int value); }
+    /** A row with the current value; tapping opens its control (and closes the others). */
+    private void accordion(Ui ui, LinearLayout parent, String title, Value value, Control control) {
+        LinearLayout row = ui.listRow(null, title, null, value.text(), () -> {});
+        row.setBackground(ui.pressable(0, 12));
+        row.setPadding(0, ui.dp(4), 0, ui.dp(4));
+        row.setMinimumHeight(ui.dp(52));
+        View panel = control.make(row);
+        panel.setVisibility(View.GONE);
+        panel.setPadding(ui.dp(8), ui.dp(4), ui.dp(8), ui.dp(8));
+        openPanels.add(panel);
+        row.setOnClickListener(v -> {
+            boolean show = panel.getVisibility() != View.VISIBLE;
+            for (View p : openPanels) p.setVisibility(View.GONE);
+            panel.setVisibility(show ? View.VISIBLE : View.GONE);
+        });
+        ui.add(parent, row, 0);
+        ui.add(parent, panel, 0);
+    }
 
-    private static SeekBar slider(Ui ui, LinearLayout body, String name, int max, int value, Label label, String tip) {
-        TextView title = ui.text(name + ":  " + label.text(value), 15, Ui.TEXT, false);
-        ui.add(body, title, 10);
+    private View slider(Ui ui, int max, int value, Slide slide, LinearLayout row) {
         SeekBar bar = ui.seek(max, value);
-        bar.setTooltipText(tip);
         bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-            public void onProgressChanged(SeekBar s, int v, boolean user) { title.setText(name + ":  " + label.text(v)); }
+            public void onProgressChanged(SeekBar s, int v, boolean user) { Ui.setRow(row, null, null, slide.moved(v)); }
             public void onStartTrackingTouch(SeekBar s) {}
             public void onStopTrackingTouch(SeekBar s) {}
         });
-        ui.add(body, bar, 0);
         return bar;
-    }
-
-    private static Spinner labelled(Ui ui, LinearLayout body, String name, String[] values, int selected) {
-        ui.add(body, ui.hint(name), 10);
-        Spinner s = ui.spinner(values, selected);
-        ui.add(body, s, 4);
-        return s;
     }
 }

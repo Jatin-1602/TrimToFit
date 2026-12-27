@@ -2,10 +2,10 @@ package app.trimtofit;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.ClipData;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.database.Cursor;
-import android.graphics.drawable.GradientDrawable;
 import android.media.MediaPlayer;
 import android.net.Uri;
 import android.os.Bundle;
@@ -22,7 +22,7 @@ import java.util.function.Consumer;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
-/** Hosts the screens, runs jobs through the engine and keeps the latest result. */
+/** Hosts Home and the tools, runs jobs through the engine and keeps the latest result. */
 public class MainActivity extends Activity {
     static final class Picked {
         final Uri uri;
@@ -33,7 +33,7 @@ public class MainActivity extends Activity {
     /** What a finished job produced. */
     static final class Result {
         JSONObject json;
-        File media;            // published result (Preview / Save as)
+        File media;
         long durationMs;
         List<File> parts = new ArrayList<>();
         byte[] peaks;
@@ -49,15 +49,15 @@ public class MainActivity extends Activity {
     JSONObject help;
     SharedPreferences prefs;
     private FrameLayout overlay, content;
-    private LinearLayout statusBar, resultBar, nav;
-    private TextView statusText, resultText, headerTitle, headerSummary;
-    private ProgressBar statusProgress;
-    private Button playResult;
-    private final Map<String, Screen> screens = new LinkedHashMap<>();
-    private final Map<String, Button> tabs = new LinkedHashMap<>();
-    String current;
+    private LinearLayout panel, busyView, resultView;
+    private TextView busyText, resultText;
+    private ProgressBar busyProgress;
+    private ImageButton playResult;
+    private final Map<String, Screen> screens = new HashMap<>();
+    private final Deque<String> stack = new ArrayDeque<>();
     boolean busy;
-    private File output;
+    File output;
+    long outputDuration = -1;
     private MediaPlayer player;
     private Consumer<List<Picked>> onPicked;
     private Consumer<Uri> onFolder;
@@ -73,7 +73,7 @@ public class MainActivity extends Activity {
         prefs = getSharedPreferences("trimtofit", MODE_PRIVATE);
         help = loadHelp();
         getWindow().setStatusBarColor(Ui.BG);
-        getWindow().setNavigationBarColor(Ui.PANEL);
+        getWindow().setNavigationBarColor(Ui.BG);
         File cache = getCacheDir();
         QUEUE.execute(() -> {
             results.tidy();
@@ -95,100 +95,56 @@ public class MainActivity extends Activity {
             return insets;
         });
         setContentView(root);
-
-        // header: app name, screen title + info, one-line summary
-        LinearLayout header = ui.column();
-        header.setPadding(ui.dp(18), ui.dp(10), ui.dp(18), ui.dp(6));
-        LinearLayout titleRow = ui.row();
-        headerTitle = ui.text("", 22, Ui.TEXT, true);
-        titleRow.addView(headerTitle, new LinearLayout.LayoutParams(0, -2, 1));
-        Button info = ui.icon("ⓘ", "How to use this screen", () -> showHelp(current));
-        info.setBackground(null);
-        info.setTextColor(Ui.MUTED);
-        ui.cell(titleRow, info, 0);
-        header.addView(titleRow);
-        headerSummary = ui.hint("");
-        header.addView(headerSummary);
-        frame.addView(header);
-
         content = new FrameLayout(this);
         frame.addView(content, new LinearLayout.LayoutParams(-1, 0, 1));
+        buildPanel(frame);
 
-        // status bar (while a job runs)
-        statusBar = ui.row();
-        statusBar.setBackgroundColor(Ui.PANEL);
-        statusBar.setPadding(ui.dp(14), ui.dp(8), ui.dp(10), ui.dp(8));
-        LinearLayout statusCol = ui.column();
-        statusText = ui.text("", 14, Ui.TEXT, false);
-        statusCol.addView(statusText);
-        statusProgress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
-        statusProgress.setMax(1000);
-        statusProgress.setProgressTintList(android.content.res.ColorStateList.valueOf(Ui.ACCENT));
-        statusCol.addView(statusProgress);
-        statusBar.addView(statusCol, new LinearLayout.LayoutParams(0, -2, 1));
-        Button cancel = ui.button("Cancel", 0xff8b2f2f, () -> {
-            engine.cancel();
-            statusText.setText("Cancelling…");
-        });
-        ui.cell(statusBar, cancel, 0).getLayoutParams().width = ui.dp(86);
-        statusBar.setVisibility(View.GONE);
-        frame.addView(statusBar);
-
-        // result bar (latest result)
-        resultBar = ui.row();
-        resultBar.setBackgroundColor(0xff23262b);
-        resultBar.setPadding(ui.dp(14), ui.dp(6), ui.dp(10), ui.dp(6));
-        resultText = ui.text("", 13, Ui.TEXT, false);
-        resultText.setMaxLines(2);
-        resultText.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        resultBar.addView(resultText, new LinearLayout.LayoutParams(0, -2, 1));
-        playResult = ui.icon("▶", "Play the result", this::togglePlayResult);
-        ui.cell(resultBar, playResult, 0);
-        Button saveBtn = ui.button("Save as…", Ui.ACCENT, () -> save(output));
-        saveBtn.setTooltipText("Choose where to save the result");
-        ui.cell(resultBar, saveBtn, 0).getLayoutParams().width = ui.dp(96);
-        Button discard = ui.icon("✕", "Clear this result", this::discardResult);
-        ui.cell(resultBar, discard, 0);
-        resultBar.setVisibility(View.GONE);
-        frame.addView(resultBar);
-
-        // bottom navigation
-        nav = ui.row();
-        nav.setBackgroundColor(Ui.PANEL);
-        nav.setPadding(ui.dp(4), ui.dp(2), ui.dp(4), ui.dp(2));
-        frame.addView(nav);
-        addScreen("trim", "✂", "Trim", new TrimScreen(this));
-        addScreen("convert", "⇄", "Convert", new ConvertScreen(this));
-        addScreen("merge", "⧉", "Merge", new MergeScreen(this));
-        addScreen("youtube", "⤓", "YouTube", new YouTubeScreen(this));
-        addScreen("help", "?", "Help", new HelpScreen(this));
-
-        show("trim");
         output = results.current();
-        if (output != null) showResult(output, -1, false);
+        open("home");
         boolean incoming = handleIncoming(getIntent());
         if (!incoming && !prefs.getBoolean("tour_done", false)) content.postDelayed(this::startTour, 600);
     }
 
-    @Override protected void onNewIntent(Intent intent) {
-        super.onNewIntent(intent);
-        setIntent(intent);
-        handleIncoming(intent);
-    }
+    /** Bottom panel: progress while working, then the result with Play, Save and Share. */
+    private void buildPanel(LinearLayout frame) {
+        panel = ui.column();
+        panel.setBackground(ui.box(Ui.SURFACE, 0));
+        panel.setVisibility(View.GONE);
+        View line = new View(this);
+        line.setBackgroundColor(Ui.LINE);
+        panel.addView(line, new LinearLayout.LayoutParams(-1, 1));
 
-    /** A file shared to, or opened with, TrimToFit goes straight into the Trim editor. */
-    private boolean handleIncoming(Intent intent) {
-        if (intent == null) return false;
-        Uri uri = null;
-        if (Intent.ACTION_VIEW.equals(intent.getAction())) uri = intent.getData();
-        else if (Intent.ACTION_SEND.equals(intent.getAction())) uri = intent.getParcelableExtra(Intent.EXTRA_STREAM);
-        if (uri == null) return false;
-        if (busy) { toast("Please wait for the current job to finish."); return true; }
-        if (tour != null && tour.active()) tour.finish();
-        show("trim");
-        Picked picked = new Picked(uri, nameOf(uri));
-        content.post(() -> ((TrimScreen) screens.get("trim")).openPicked(picked));
-        return true;
+        busyView = ui.row();
+        busyView.setPadding(ui.dp(Ui.MARGIN), ui.dp(10), ui.dp(12), ui.dp(10));
+        LinearLayout col = ui.column();
+        busyText = ui.oneLine(ui.body(""));
+        col.addView(busyText);
+        busyProgress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        busyProgress.setMax(1000);
+        busyProgress.setProgressTintList(android.content.res.ColorStateList.valueOf(Ui.ACCENT));
+        col.addView(busyProgress);
+        busyView.addView(col, new LinearLayout.LayoutParams(0, -2, 1));
+        Button cancel = ui.secondary("Cancel", () -> { engine.cancel(); busyText.setText("Cancelling…"); });
+        ui.cell(busyView, cancel, 0);
+        panel.addView(busyView);
+
+        resultView = ui.column();
+        resultView.setPadding(ui.dp(Ui.MARGIN), ui.dp(10), ui.dp(8), ui.dp(12));
+        LinearLayout top = ui.row();
+        resultText = ui.oneLine(ui.text("", 15, Ui.TEXT, true));
+        top.addView(resultText, new LinearLayout.LayoutParams(0, -2, 1));
+        top.addView(ui.icon("close", "Hide", () -> panel.setVisibility(View.GONE)));
+        resultView.addView(top);
+        LinearLayout actions = ui.row();
+        playResult = ui.icon("play", "Play the result", this::togglePlayResult);
+        playResult.setBackground(ui.pressable(Ui.RAISED, 14));
+        actions.addView(playResult);
+        ui.cell(actions, ui.iconText("share", "Share", false, () -> share(output, null)), 1);
+        ui.cell(actions, ui.iconText("save", "Save", true, () -> save(output, null)), 1);
+        actions.setPadding(0, ui.dp(4), ui.dp(12), 0);
+        resultView.addView(actions);
+        panel.addView(resultView);
+        frame.addView(panel);
     }
 
     private JSONObject loadHelp() {
@@ -201,44 +157,96 @@ public class MainActivity extends Activity {
         }
     }
 
-    private void addScreen(String key, String symbol, String label, Screen screen) {
-        screens.put(key, screen);
-        Button tab = new Button(this);
-        tab.setAllCaps(false);
-        android.text.SpannableString text = new android.text.SpannableString(symbol + "\n" + label);
-        text.setSpan(new android.text.style.RelativeSizeSpan(1.7f), 0, symbol.length(), 0);
-        tab.setText(text);
-        tab.setTextSize(12);
-        tab.setLineSpacing(0, .9f);
-        tab.setBackground(null);
-        tab.setStateListAnimator(null);
-        tab.setPadding(0, ui.dp(4), 0, ui.dp(4));
-        tab.setOnClickListener(v -> { if (!(tour != null && tour.active())) show(key); });
-        tab.setTooltipText(help.optJSONObject("screens") != null && help.optJSONObject("screens").has(key)
-                ? help.optJSONObject("screens").optJSONObject(key).optString("summary") : label);
-        nav.addView(tab, new LinearLayout.LayoutParams(0, -2, 1));
-        tabs.put(key, tab);
-    }
-
-    void show(String key) {
-        current = key;
+    // ------------------------------------------------------------------ navigation
+    Screen screen(String key) {
         Screen s = screens.get(key);
-        content.removeAllViews();
-        content.addView(s.view(), new FrameLayout.LayoutParams(-1, -1));
-        for (Map.Entry<String, Button> e : tabs.entrySet()) {
-            boolean on = e.getKey().equals(key);
-            e.getValue().setTextColor(on ? Ui.ACCENT : Ui.MUTED);
-            e.getValue().setTypeface(null, on ? android.graphics.Typeface.BOLD : android.graphics.Typeface.NORMAL);
+        if (s == null) {
+            switch (key) {
+                case "home": s = new HomeScreen(this); break;
+                case "editor": s = new EditorScreen(this); break;
+                case "convert": s = new ConvertScreen(this); break;
+                case "speed": s = new SpeedScreen(this); break;
+                case "merge": s = new MergeScreen(this); break;
+                case "youtube": s = new YouTubeScreen(this); break;
+                default: s = new HelpScreen(this);
+            }
+            screens.put(key, s);
         }
-        JSONObject info = help.optJSONObject("screens") == null ? null : help.optJSONObject("screens").optJSONObject(key);
-        headerTitle.setText(info != null ? info.optString("title", key) : key);
-        headerSummary.setText(info != null ? info.optString("summary", "") : "");
-        s.shown();
+        return s;
     }
 
-    View tab(String key) { return tabs.get(key); }
+    String current() { return stack.peek(); }
 
-    Screen screen(String key) { return screens.get(key); }
+    void open(String key) {
+        if (key.equals(stack.peek())) return;
+        if (key.equals("home")) stack.clear();
+        stack.remove(key);
+        stack.push(key);
+        display(key);
+    }
+
+    private void display(String key) {
+        stopPlayback();
+        if (!busy) panel.setVisibility(View.GONE);   // a result belongs to the tool that made it
+        for (Screen s : screens.values()) s.stopPlayback();
+        Screen s = screen(key);
+        content.removeAllViews();
+        View v = s.view();
+        if (v.getParent() != null) ((ViewGroup) v.getParent()).removeView(v);
+        content.addView(v, new FrameLayout.LayoutParams(-1, -1));
+        s.shown();
+        s.busy(busy);
+    }
+
+    void back() {
+        if (tour != null && tour.active()) { tour.finish(); return; }
+        Screen s = screen(stack.peek());
+        if (s.back()) return;
+        if (stack.size() > 1) {
+            stack.pop();
+            display(stack.peek());
+        } else {
+            finish();
+        }
+    }
+
+    @Override public void onBackPressed() { back(); }
+
+    // ------------------------------------------------------------------ incoming files
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handleIncoming(intent);
+    }
+
+    /** A file shared to, or opened with, TrimToFit goes straight into the editor. */
+    private boolean handleIncoming(Intent intent) {
+        if (intent == null) return false;
+        if (Intent.ACTION_SEND.equals(intent.getAction()) && "text/plain".equals(intent.getType())) {
+            String text = intent.getStringExtra(Intent.EXTRA_TEXT);
+            java.util.regex.Matcher m = text == null ? null
+                    : java.util.regex.Pattern.compile("https?://\\S*(youtube\\.com|youtu\\.be)/\\S+").matcher(text);
+            if (m == null || !m.find()) { toast("Share a YouTube video link to download it."); return true; }
+            if (tour != null && tour.active()) tour.finish();
+            open("youtube");
+            ((YouTubeScreen) screen("youtube")).setLink(m.group());
+            return true;
+        }
+        Uri uri = null;
+        if (Intent.ACTION_VIEW.equals(intent.getAction())) uri = intent.getData();
+        else if (Intent.ACTION_SEND.equals(intent.getAction())) uri = intent.getParcelableExtra(Intent.EXTRA_STREAM);
+        if (uri == null) return false;
+        if (busy) { toast("Please wait for the current job to finish."); return true; }
+        if (tour != null && tour.active()) tour.finish();
+        Picked picked = new Picked(uri, nameOf(uri));
+        openInEditor(picked);
+        return true;
+    }
+
+    void openInEditor(Picked picked) {
+        open("editor");
+        content.post(() -> ((EditorScreen) screen("editor")).openPicked(picked));
+    }
 
     // ------------------------------------------------------------------ files
     void pick(boolean multiple, Consumer<List<Picked>> done) {
@@ -255,7 +263,7 @@ public class MainActivity extends Activity {
         catch (Exception e) { error(e); }
     }
 
-    private String nameOf(Uri uri) {
+    String nameOf(Uri uri) {
         String title = "audio";
         try (Cursor c = getContentResolver().query(uri, new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
             if (c != null && c.moveToFirst() && !c.isNull(0)) title = c.getString(0);
@@ -313,7 +321,7 @@ public class MainActivity extends Activity {
                 try (InputStream in = ResultStore.open(file);
                      OutputStream out = getContentResolver().openOutputStream(target, "w")) {
                     Engine.copy(in, out);
-                    post(() -> { lock(false, null); toast("Saved " + file.getName()); });
+                    post(() -> { lock(false, null); toast("Saved " + nameOf(target)); });
                 } catch (Exception e) {
                     post(() -> error(e));
                 }
@@ -329,14 +337,31 @@ public class MainActivity extends Activity {
         return m == null ? "application/octet-stream" : m;
     }
 
-    void save(File file) {
+    private static String named(File file, String displayName) {
+        return displayName == null || displayName.isEmpty() ? file.getName() : displayName;
+    }
+
+    /** Android's "Save as" dialog for a finished file. */
+    void save(File file, String displayName) {
         if (file == null || !ResultStore.readable(file)) { error(new IOException(ResultStore.MISSING)); return; }
         stopPlayback();
         pendingSave = file;
+        String name = named(file, displayName);
         try {
             startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
-                    .setType(mime(file.getName())).putExtra(Intent.EXTRA_TITLE, file.getName()), SAVE);
+                    .setType(mime(name)).putExtra(Intent.EXTRA_TITLE, name), SAVE);
         } catch (Exception e) { pendingSave = null; error(e); }
+    }
+
+    /** Android's share menu (WhatsApp, Drive, …) for a finished file. */
+    void share(File file, String displayName) {
+        if (file == null || !ResultStore.readable(file)) { error(new IOException(ResultStore.MISSING)); return; }
+        String name = named(file, displayName);
+        Uri uri = ResultProvider.register(file, name);
+        Intent send = new Intent(Intent.ACTION_SEND).setType(mime(name)).putExtra(Intent.EXTRA_STREAM, uri)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        send.setClipData(ClipData.newRawUri(name, uri));
+        try { startActivity(Intent.createChooser(send, "Share " + name)); } catch (Exception e) { error(e); }
     }
 
     /** Write files into a folder the user picked (Export parts). */
@@ -379,7 +404,7 @@ public class MainActivity extends Activity {
                     if (in instanceof File) { paths.put(((File) in).getAbsolutePath()); continue; }
                     Picked p = (Picked) in;
                     final int n = i + 1;
-                    post(() -> statusText.setText("Reading file " + n + " of " + inputs.size() + "…"));
+                    post(() -> busyText.setText("Reading file " + n + " of " + inputs.size() + "…"));
                     File local = new File(work, "input-" + i + ".media");
                     try (InputStream src = getContentResolver().openInputStream(p.uri);
                          OutputStream dst = new FileOutputStream(local)) { Engine.copy(src, dst); }
@@ -387,9 +412,9 @@ public class MainActivity extends Activity {
                 }
                 job.put("inputs", paths);
                 JSONObject json = engine.process(job, new Engine.Listener() {
-                    public void status(String text) { post(() -> statusText.setText(text)); }
+                    public void status(String text) { post(() -> busyText.setText(text)); }
                     public void progress(double f) {
-                        post(() -> { statusProgress.setIndeterminate(false); statusProgress.setProgress((int) (f * 1000)); });
+                        post(() -> { busyProgress.setIndeterminate(false); busyProgress.setProgress((int) (f * 1000)); });
                     }
                 });
                 Result r = new Result();
@@ -413,7 +438,7 @@ public class MainActivity extends Activity {
                 }
                 post(() -> {
                     lock(false, null);
-                    if (r.media != null) { output = r.media; showResult(r.media, r.durationMs, false); }
+                    if (r.media != null) { output = r.media; outputDuration = r.durationMs; }
                     done.done(r);
                 });
             } catch (Engine.Cancelled c) {
@@ -430,13 +455,17 @@ public class MainActivity extends Activity {
         busy = on;
         if (on) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        statusBar.setVisibility(on ? View.VISIBLE : View.GONE);
         if (on) {
-            statusText.setText(message);
-            statusProgress.setIndeterminate(true);
+            busyText.setText(message);
+            busyProgress.setIndeterminate(true);
+            panel.setVisibility(View.VISIBLE);
+            busyView.setVisibility(View.VISIBLE);
+            resultView.setVisibility(View.GONE);
+        } else {
+            busyView.setVisibility(View.GONE);
+            if (resultView.getVisibility() != View.VISIBLE) panel.setVisibility(View.GONE);
         }
         for (Screen s : screens.values()) s.busy(on);
-        for (Button t : tabs.values()) t.setEnabled(!on);
     }
 
     void post(Runnable task) { runOnUiThread(() -> { if (!isFinishing() && !isDestroyed()) task.run(); }); }
@@ -446,22 +475,27 @@ public class MainActivity extends Activity {
     void error(Exception e) {
         lock(false, null);
         String msg = e.getMessage();
-        new AlertDialog.Builder(this).setTitle("Something went wrong")
-                .setMessage(msg == null ? e.toString() : msg)
+        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle("Something went wrong").setMessage(msg == null ? e.toString() : msg)
                 .setPositiveButton("OK", null).show();
     }
 
-    // ------------------------------------------------------------------ result + playback
-    void showResult(File file, long durationMs, boolean autoPlay) {
-        output = file;
-        String info = "Result" + (durationMs > 0 ? "  ·  " + Ui.length(durationMs) : "")
-                + String.format(Locale.US, "  ·  %.1f MB", file.length() / 1048576.0) + "\n" + file.getName();
+    // ------------------------------------------------------------------ result panel + playback
+    /** Show the result panel for the latest result. */
+    void showResult(boolean autoPlay) {
+        if (output == null) return;
+        String info = "Ready" + (outputDuration > 0 ? "  ·  " + Ui.length(outputDuration) : "")
+                + String.format(Locale.US, "  ·  %.1f MB", output.length() / 1048576.0);
         resultText.setText(info);
-        resultBar.setVisibility(View.VISIBLE);
-        if (autoPlay) togglePlayResult();
+        panel.setVisibility(View.VISIBLE);
+        busyView.setVisibility(View.GONE);
+        resultView.setVisibility(View.VISIBLE);
+        if (autoPlay && player == null) togglePlayResult();
     }
 
-    private void togglePlayResult() {
+    boolean resultPlaying() { return player != null; }
+
+    void togglePlayResult() {
         if (player != null) { stopPlayback(); return; }
         if (output == null || !ResultStore.readable(output)) { error(new IOException(ResultStore.MISSING)); return; }
         for (Screen s : screens.values()) s.stopPlayback();
@@ -470,54 +504,45 @@ public class MainActivity extends Activity {
             try (FileInputStream media = ResultStore.open(output)) { player.setDataSource(media.getFD()); }
             player.setOnPreparedListener(mp -> { if (mp == player) mp.start(); });
             player.setOnCompletionListener(mp -> stopPlayback());
-            player.setOnErrorListener((mp, a, b) -> { stopPlayback(); toast("This format can't be previewed here. Save it and open it in another app."); return true; });
-            playResult.setText("■");
+            player.setOnErrorListener((mp, x, y) -> { stopPlayback(); toast("This format can't be played here. Save it and open it in another app."); return true; });
+            playResult.setImageDrawable(new Icons("stop", Ui.TEXT, ui.dp(24)));
             player.prepareAsync();
         } catch (Exception e) { stopPlayback(); error(e); }
     }
 
     void stopPlayback() {
         if (player != null) { player.release(); player = null; }
-        if (playResult != null) playResult.setText("▶");
+        if (playResult != null) playResult.setImageDrawable(new Icons("play", Ui.TEXT, ui.dp(24)));
     }
 
-    private void discardResult() {
+    void clearResult() {
         if (output == null) return;
         final File target = output;
-        new AlertDialog.Builder(this).setTitle("Clear this result?")
-                .setMessage("This removes the app's private copy. Files you saved stay where they are.")
-                .setNegativeButton("Cancel", null)
-                .setPositiveButton("Clear", (d, w) -> {
-                    stopPlayback();
-                    QUEUE.execute(() -> {
-                        try { results.discard(target); } catch (IOException ignored) {}
-                        post(() -> { output = null; resultBar.setVisibility(View.GONE); });
-                    });
-                }).show();
+        stopPlayback();
+        QUEUE.execute(() -> {
+            try { results.discard(target); } catch (IOException ignored) {}
+            post(() -> {
+                output = null;
+                panel.setVisibility(View.GONE);
+                screen("home").shown();
+            });
+        });
     }
 
     // ------------------------------------------------------------------ help + tour
-    void showHelp(String key) {
-        show("help");
-        ((HelpScreen) screens.get("help")).open(key);
+    void showHelp(String topic) {
+        open("help");
+        ((HelpScreen) screen("help")).open(topic);
     }
 
     void startTour() {
         if (tour != null && tour.active()) return;
-        show("trim");
+        open("home");
         tour = new Tour(this, overlay);
         tour.start();
     }
 
-    void tourFinished() {
-        prefs.edit().putBoolean("tour_done", true).apply();
-    }
-
-    @Override public void onBackPressed() {
-        if (tour != null && tour.active()) { tour.finish(); return; }
-        if (!"trim".equals(current)) { show("trim"); return; }
-        super.onBackPressed();
-    }
+    void tourFinished() { prefs.edit().putBoolean("tour_done", true).apply(); }
 
     @Override protected void onStop() {
         stopPlayback();

@@ -32,21 +32,19 @@ final class Tour {
 
     private View resolve(String target) {
         if (target == null || target.isEmpty()) return null;
-        if (target.startsWith("tab:")) return a.tab(target.substring(4));
         String[] parts = target.split(":");
-        Screen s = a.screen(parts[0]);
-        return s == null ? null : s.target(parts[1]);
+        return a.screen(parts[0]).target(parts[1]);
     }
 
     private void show(int i) {
         index = i;
         JSONObject step = steps.optJSONObject(i);
         String screen = step.optString("screen", "");
-        if (!screen.isEmpty()) a.show(screen);
+        if (!screen.isEmpty()) a.open(screen);
         overlay.removeAllViews();
         overlay.setVisibility(View.VISIBLE);
         overlay.setClickable(true);
-        overlay.post(() -> layout(step));
+        overlay.postDelayed(() -> layout(step), 80);
     }
 
     private void layout(JSONObject step) {
@@ -60,13 +58,13 @@ final class Tour {
             float pad = ui.dp(6);
             hole = new RectF(t[0] - o[0] - pad, t[1] - o[1] - pad, t[0] - o[0] + target.getWidth() + pad,
                     t[1] - o[1] + target.getHeight() + pad);
-            if (hole.top < overlay.getHeight() * .1f && hole.height() > overlay.getHeight() * .6f) hole = null;
+            if (hole.height() > overlay.getHeight() * .7f) hole = null;
         }
         final RectF frame = hole;
         View shade = new View(a) {
             final Paint dim = new Paint(), line = new Paint(Paint.ANTI_ALIAS_FLAG);
             @Override protected void onDraw(Canvas c) {
-                dim.setColor(0xb0000000);
+                dim.setColor(0xb8000000);
                 if (frame == null) { c.drawRect(0, 0, getWidth(), getHeight(), dim); return; }
                 c.drawRect(0, 0, getWidth(), frame.top, dim);
                 c.drawRect(0, frame.bottom, getWidth(), getHeight(), dim);
@@ -75,27 +73,28 @@ final class Tour {
                 line.setColor(Ui.YELLOW);
                 line.setStyle(Paint.Style.STROKE);
                 line.setStrokeWidth(ui.dp(3));
-                c.drawRoundRect(frame, ui.dp(10), ui.dp(10), line);
+                c.drawRoundRect(frame, ui.dp(14), ui.dp(14), line);
             }
         };
         overlay.addView(shade, new FrameLayout.LayoutParams(-1, -1));
 
         LinearLayout card = ui.column();
-        card.setBackground(ui.box(Ui.PANEL, 14));
-        card.setPadding(ui.dp(16), ui.dp(12), ui.dp(16), ui.dp(12));
-        card.addView(ui.hint("Step " + (index + 1) + " of " + steps.length()));
-        card.addView(ui.text(step.optString("title"), 18, Ui.TEXT, true));
-        TextView text = ui.text(step.optString("text"), 15, Ui.TEXT, false);
-        text.setLineSpacing(0, 1.1f);
-        ui.add(card, text, 4);
+        card.setBackground(ui.box(Ui.SURFACE, 18));
+        card.setPadding(ui.dp(20), ui.dp(16), ui.dp(16), ui.dp(12));
+        card.addView(ui.caption("Step " + (index + 1) + " of " + steps.length()));
+        ui.add(card, ui.text(step.optString("title"), 19, Ui.TEXT, true), 2);
+        TextView text = ui.body(step.optString("text"));
+        text.setLineSpacing(0, 1.15f);
+        ui.add(card, text, 6);
         LinearLayout buttons = ui.row();
-        Button skip = ui.plain("Skip tour", this::finish);
-        skip.setBackground(null);
-        skip.setTextColor(Ui.MUTED);
-        ui.cell(buttons, skip, 1);
-        if (index > 0) ui.cell(buttons, ui.plain("Back", () -> show(index - 1)), 1);
+        TextView skip = ui.text("Skip", 15, Ui.MUTED, false);
+        skip.setPadding(ui.dp(4), ui.dp(14), ui.dp(16), ui.dp(14));
+        skip.setOnClickListener(v -> finish());
+        buttons.addView(skip);
+        buttons.addView(new View(a), new LinearLayout.LayoutParams(0, 1, 1));
+        if (index > 0) ui.cell(buttons, ui.secondary("Back", () -> show(index - 1)), 0);
         boolean last = index == steps.length() - 1;
-        ui.cell(buttons, ui.primary(last ? "Finish" : "Next", () -> { if (last) finish(); else show(index + 1); }), 1);
+        ui.cell(buttons, ui.primary(last ? "Done" : "Next", () -> { if (last) finish(); else show(index + 1); }), 0);
         ui.add(card, buttons, 12);
 
         FrameLayout.LayoutParams p = new FrameLayout.LayoutParams(-1, -2);
@@ -105,10 +104,10 @@ final class Tour {
             p.gravity = Gravity.CENTER_VERTICAL;
         } else if (frame.centerY() > h / 2f) {
             p.gravity = Gravity.TOP;
-            p.topMargin = (int) Math.max(ui.dp(16), Math.min(frame.top - ui.dp(220), h * .15f));
+            p.topMargin = (int) Math.max(ui.dp(24), frame.top - ui.dp(250));
         } else {
             p.gravity = Gravity.TOP;
-            p.topMargin = (int) Math.min(frame.bottom + ui.dp(14), h - ui.dp(260));
+            p.topMargin = (int) Math.min(frame.bottom + ui.dp(16), h - ui.dp(260));
         }
         overlay.addView(card, p);
     }
@@ -118,6 +117,6 @@ final class Tour {
         overlay.removeAllViews();
         overlay.setVisibility(View.GONE);
         a.tourFinished();
-        a.show("trim");
+        a.open("home");
     }
 }

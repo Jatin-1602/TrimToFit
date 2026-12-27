@@ -2,10 +2,8 @@ package app.trimtofit;
 
 import android.view.View;
 import android.widget.*;
-import java.util.Locale;
-import org.json.JSONObject;
 
-/** One tab of the app. Builds its view once. */
+/** One full-screen page (Home or a tool). Builds its view once. */
 abstract class Screen {
     static final String[] FORMATS = {"MP3", "M4A", "WAV", "FLAC", "OGG", "AAC"};
     static final String[] QUALITY = {"Match source", "128 kbps", "192 kbps", "256 kbps", "320 kbps"};
@@ -26,67 +24,92 @@ abstract class Screen {
 
     abstract View build();
 
+    /** Called each time the screen is shown. */
     void shown() {}
 
     void busy(boolean on) {}
 
     void stopPlayback() {}
 
+    /** Return true when Back was handled here (e.g. leaving a sub-page). */
+    boolean back() { return false; }
+
     /** Views the tour can point at. */
     View target(String name) { return null; }
 
-    /** A scrolling page with standard padding. */
-    ScrollView page(LinearLayout body) {
-        ScrollView scroll = new ScrollView(a);
-        scroll.setFillViewport(true);
-        body.setPadding(ui.dp(14), ui.dp(6), ui.dp(14), ui.dp(24));
-        scroll.addView(body);
-        return scroll;
+    /** Standard tool layout: top bar, scrolling body, and a fixed bottom action area. */
+    final class Page {
+        final LinearLayout root = ui.column(), body = ui.column(), bottom = ui.row();
+        final LinearLayout bar;
+
+        Page(String title, String subtitle, View... actions) {
+            bar = ui.topBar(title, subtitle, a::back, actions);
+            root.addView(bar);
+            ScrollView scroll = new ScrollView(a);
+            scroll.setFillViewport(true);
+            body.setPadding(ui.dp(Ui.MARGIN), ui.dp(4), ui.dp(Ui.MARGIN), ui.dp(Ui.GAP));
+            scroll.addView(body);
+            root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+            bottom.setPadding(ui.dp(Ui.MARGIN), ui.dp(10), ui.dp(Ui.MARGIN), ui.dp(14));
+            root.addView(bottom);
+        }
     }
 
-    /** Format and quality pickers in one row. */
-    final class Output {
-        final Spinner format, quality;
-        final boolean same;
+    /** A card showing the chosen file, tappable to choose another. */
+    LinearLayout fileCard(String empty, Runnable choose) {
+        LinearLayout card = ui.listRow("wave", empty, "Tap to choose an audio or video file", "", choose);
+        card.setMinimumHeight(ui.dp(72));
+        return card;
+    }
 
-        Output(LinearLayout parent, boolean sameAsSource, int top) {
-            same = sameAsSource;
-            String[] values = sameAsSource ? concat("Same as source", FORMATS) : FORMATS;
-            LinearLayout labels = ui.row();
-            ui.cell(labels, ui.hint("Format"), 1);
-            ui.cell(labels, ui.hint("Quality"), 1);
-            ui.add(parent, labels, top);
-            LinearLayout row = ui.row();
-            format = ui.spinner(values, 0);
-            quality = ui.spinner(QUALITY, 0);
-            format.setTooltipText("File type to save. 'Same as source' keeps the original type");
-            quality.setTooltipText("Bitrate for MP3/M4A/AAC. 'Match source' keeps the original quality");
-            ui.cell(row, format, 1);
-            ui.cell(row, quality, 1);
-            ui.add(parent, row, 4);
-        }
+    // ------------------------------------------------------------------ preview / save flow
+    interface JobMaker { org.json.JSONObject job(SaveSheet.Choice choice) throws Exception; }
 
-        String ext(String sourceName) {
-            String choice = format.getSelectedItem().toString();
-            if (choice.startsWith("Same")) {
-                String ext = sourceName == null ? "" : sourceName.substring(sourceName.lastIndexOf('.') + 1)
-                        .toLowerCase(Locale.US);
-                for (String f : FORMATS) if (f.toLowerCase(Locale.US).equals(ext)) return ext;
-                return "mp3";
-            }
-            return choice.toLowerCase(Locale.US);
-        }
+    private String lastSignature;
+    private java.io.File lastFile;
 
-        void apply(JSONObject job, String sourceName) throws Exception {
-            job.put("format", ext(sourceName));
-            int bitrate = BITRATES[quality.getSelectedItemPosition()];
-            if (bitrate > 0) job.put("bitrate", bitrate);
+    /** Run a job, or reuse the last result when nothing changed. */
+    void render(String message, org.json.JSONObject job, java.util.List<?> inputs,
+                java.util.function.Consumer<java.io.File> then) {
+        String signature = job.toString() + inputs;
+        if (signature.equals(lastSignature) && lastFile != null && ResultStore.readable(lastFile)) {
+            a.output = lastFile;
+            then.accept(lastFile);
+            return;
         }
+        a.run(message, job, inputs, r -> {
+            lastSignature = signature;
+            lastFile = r.media;
+            then.accept(r.media);
+        });
+    }
 
-        void enable(boolean on) {
-            format.setEnabled(on);
-            quality.setEnabled(on);
-        }
+    void preview(String message, SaveSheet.Choice choice, java.util.List<?> inputs, JobMaker maker) {
+        try { render(message, maker.job(choice), inputs, f -> a.showResult(true)); }
+        catch (Exception e) { a.error(e); }
+    }
+
+    void save(String message, SaveSheet.Choice choice, boolean showFormat, boolean allowSame, String sourceName,
+              java.util.List<?> inputs, JobMaker maker) {
+        SaveSheet.open(a, choice, showFormat, allowSame, sourceName, (c, share) -> {
+            try {
+                render(message, maker.job(c), inputs, f -> {
+                    String name = c.name + "." + c.ext(allowSame, sourceName);
+                    a.showResult(false);
+                    if (share) a.share(f, name); else a.save(f, name);
+                });
+            } catch (Exception e) { a.error(e); }
+        });
+    }
+
+    /** Preview + Save buttons in the page's bottom bar. */
+    void previewSaveBar(Page page, Runnable preview, Runnable save) {
+        ui.cell(page.bottom, ui.secondary("Preview", preview), 1);
+        ui.cell(page.bottom, ui.primary("Save", save), 1.4f);
+    }
+
+    static String stem(String name) {
+        return name.contains(".") ? name.substring(0, name.lastIndexOf('.')) : name;
     }
 
     static String[] concat(String first, String[] rest) {

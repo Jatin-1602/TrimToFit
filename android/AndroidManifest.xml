@@ -19,6 +19,12 @@
                 <data android:scheme="content" android:mimeType="audio/*" />
                 <data android:scheme="content" android:mimeType="video/*" />
             </intent-filter>
+            <!-- "Share to TrimToFit" from the YouTube app (a link) -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
             <!-- "Share to TrimToFit" from WhatsApp, Recorder, Files ... -->
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />
@@ -27,5 +33,8 @@
                 <data android:mimeType="video/*" />
             </intent-filter>
         </activity>
+        <!-- Read-only access to finished results for Share -->
+        <provider android:name=".ResultProvider" android:authorities="app.trimtofit.results"
+            android:exported="false" android:grantUriPermissions="true" />
     </application>
 </manifest>
