@@ -57,9 +57,9 @@ final class TrimScreen extends Screen implements WaveformView.Listener {
         LinearLayout transport = ui.row();
         playBtn = ui.icon("▶", "Play or pause from the playhead", this::togglePlay);
         ui.cell(transport, playBtn, 0);
-        timeLabel = ui.text("0:00.000 / 0:00.000", 14, Ui.TEXT, false);
-        timeLabel.setTypeface(android.graphics.Typeface.MONOSPACE);
-        timeLabel.setGravity(Gravity.CENTER_VERTICAL);
+        timeLabel = ui.text("0:00.0 / 0:00.0", 14, Ui.TEXT, false);
+        timeLabel.setSingleLine(true);
+        timeLabel.setGravity(Gravity.CENTER);
         ui.cell(transport, timeLabel, 1);
         ui.cell(transport, ui.icon("−", "Zoom out", () -> wave.zoom(2)), 0);
         ui.cell(transport, ui.icon("+", "Zoom in (or pinch)", () -> wave.zoom(.5)), 0);
@@ -83,21 +83,23 @@ final class TrimScreen extends Screen implements WaveformView.Listener {
         ui.cell(tools1, splitBtn, 1.3f);
         ui.add(selCard, tools1, 8);
         LinearLayout tools2 = ui.row();
-        exportBtn = ui.plain("Export parts", this::exportParts);
+        exportBtn = ui.plain("Export", this::exportParts);
         exportBtn.setTooltipText("Save each selection as its own file");
         clearBtn = ui.plain("Clear", this::clearAll);
         clearBtn.setTooltipText("Remove all selections");
-        undoBtn = ui.icon("↶", "Undo", this::undo);
-        redoBtn = ui.icon("↷", "Redo", this::redo);
-        ui.cell(tools2, exportBtn, 1.3f);
-        ui.cell(tools2, clearBtn, 1);
-        ui.cell(tools2, undoBtn, 0);
-        ui.cell(tools2, redoBtn, 0);
+        undoBtn = ui.plain("Undo", this::undo);
+        undoBtn.setTooltipText("Undo the last change to the selections");
+        redoBtn = ui.plain("Redo", this::redo);
+        redoBtn.setTooltipText("Redo");
+        ui.cell(tools2, exportBtn, 1.4f);
+        ui.cell(tools2, clearBtn, .9f);
+        ui.cell(tools2, undoBtn, .9f);
+        ui.cell(tools2, redoBtn, .9f);
         ui.add(selCard, tools2, 6);
         rangeList = ui.column();
         ui.add(selCard, rangeList, 8);
         RadioGroup mode = new RadioGroup(a);
-        mode.setOrientation(RadioGroup.HORIZONTAL);
+        mode.setOrientation(RadioGroup.VERTICAL);
         removeMode = radio("Remove selections");
         keepMode = radio("Keep only selections");
         mode.addView(removeMode);
@@ -161,10 +163,16 @@ final class TrimScreen extends Screen implements WaveformView.Listener {
 
     // ------------------------------------------------------------- file
     private void open() {
-        a.pick(false, list -> a.importFile(list.get(0), file -> {
+        a.pick(false, list -> openPicked(list.get(0)));
+    }
+
+    /** Load a file chosen in the picker, or shared from another app. */
+    void openPicked(MainActivity.Picked picked) {
+        view();
+        a.importFile(picked, file -> {
             stopPlayback();
             source = file;
-            sourceName = list.get(0).name;
+            sourceName = picked.name;
             fileName.setText(sourceName);
             wave.ranges.clear();
             wave.select(null);
@@ -182,7 +190,7 @@ final class TrimScreen extends Screen implements WaveformView.Listener {
                     updateTime();
                 });
             } catch (Exception e) { a.error(e); }
-        }));
+        });
     }
 
     // ------------------------------------------------------------- selections
@@ -214,8 +222,13 @@ final class TrimScreen extends Screen implements WaveformView.Listener {
             LinearLayout row = ui.row();
             row.setPadding(ui.dp(8), ui.dp(2), 0, ui.dp(2));
             if (r == wave.selected) row.setBackground(ui.box(Ui.PANEL2, 8));
-            TextView label = ui.text(String.format(Locale.US, "#%d   %s → %s   %s", i + 1, Ui.time(r[0]),
-                    Ui.time(r[1]), Ui.length(r[1] - r[0])), 14, Ui.TEXT, false);
+            LinearLayout texts = ui.column();
+            TextView times = ui.text(String.format(Locale.US, "#%d  %s → %s", i + 1, Ui.time(r[0]),
+                    Ui.time(r[1])), 14, Ui.TEXT, false);
+            times.setSingleLine(true);
+            texts.addView(times);
+            texts.addView(ui.hint(Ui.length(r[1] - r[0]) + "  ·  tap to edit"));
+            View label = texts;
             label.setOnClickListener(v -> editRange(r));
             label.setTooltipText("Tap to type exact times");
             ui.cell(row, label, 1);
@@ -533,7 +546,7 @@ final class TrimScreen extends Screen implements WaveformView.Listener {
     }
 
     private void updateTime() {
-        timeLabel.setText(Ui.time(position()) + " / " + Ui.time(wave.loaded() ? wave.duration() : 0));
+        timeLabel.setText(Ui.shortTime(position()) + " / " + Ui.shortTime(wave.loaded() ? wave.duration() : 0));
     }
 
     @Override void stopPlayback() {

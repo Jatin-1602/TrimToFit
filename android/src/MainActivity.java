@@ -140,6 +140,7 @@ public class MainActivity extends Activity {
         resultBar.setPadding(ui.dp(14), ui.dp(6), ui.dp(10), ui.dp(6));
         resultText = ui.text("", 13, Ui.TEXT, false);
         resultText.setMaxLines(2);
+        resultText.setEllipsize(android.text.TextUtils.TruncateAt.END);
         resultBar.addView(resultText, new LinearLayout.LayoutParams(0, -2, 1));
         playResult = ui.icon("▶", "Play the result", this::togglePlayResult);
         ui.cell(resultBar, playResult, 0);
@@ -165,7 +166,29 @@ public class MainActivity extends Activity {
         show("trim");
         output = results.current();
         if (output != null) showResult(output, -1, false);
-        if (!prefs.getBoolean("tour_done", false)) content.postDelayed(this::startTour, 600);
+        boolean incoming = handleIncoming(getIntent());
+        if (!incoming && !prefs.getBoolean("tour_done", false)) content.postDelayed(this::startTour, 600);
+    }
+
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handleIncoming(intent);
+    }
+
+    /** A file shared to, or opened with, TrimToFit goes straight into the Trim editor. */
+    private boolean handleIncoming(Intent intent) {
+        if (intent == null) return false;
+        Uri uri = null;
+        if (Intent.ACTION_VIEW.equals(intent.getAction())) uri = intent.getData();
+        else if (Intent.ACTION_SEND.equals(intent.getAction())) uri = intent.getParcelableExtra(Intent.EXTRA_STREAM);
+        if (uri == null) return false;
+        if (busy) { toast("Please wait for the current job to finish."); return true; }
+        if (tour != null && tour.active()) tour.finish();
+        show("trim");
+        Picked picked = new Picked(uri, nameOf(uri));
+        content.post(() -> ((TrimScreen) screens.get("trim")).openPicked(picked));
+        return true;
     }
 
     private JSONObject loadHelp() {
@@ -182,8 +205,11 @@ public class MainActivity extends Activity {
         screens.put(key, screen);
         Button tab = new Button(this);
         tab.setAllCaps(false);
-        tab.setText(symbol + "\n" + label);
+        android.text.SpannableString text = new android.text.SpannableString(symbol + "\n" + label);
+        text.setSpan(new android.text.style.RelativeSizeSpan(1.7f), 0, symbol.length(), 0);
+        tab.setText(text);
         tab.setTextSize(12);
+        tab.setLineSpacing(0, .9f);
         tab.setBackground(null);
         tab.setStateListAnimator(null);
         tab.setPadding(0, ui.dp(4), 0, ui.dp(4));
@@ -428,8 +454,8 @@ public class MainActivity extends Activity {
     // ------------------------------------------------------------------ result + playback
     void showResult(File file, long durationMs, boolean autoPlay) {
         output = file;
-        String info = file.getName() + (durationMs > 0 ? "\n" + Ui.length(durationMs) : "")
-                + String.format(Locale.US, "  ·  %.1f MB", file.length() / 1048576.0);
+        String info = "Result" + (durationMs > 0 ? "  ·  " + Ui.length(durationMs) : "")
+                + String.format(Locale.US, "  ·  %.1f MB", file.length() / 1048576.0) + "\n" + file.getName();
         resultText.setText(info);
         resultBar.setVisibility(View.VISIBLE);
         if (autoPlay) togglePlayResult();

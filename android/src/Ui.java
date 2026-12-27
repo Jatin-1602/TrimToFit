@@ -169,6 +169,14 @@ final class Ui {
                 : String.format(Locale.US, "%d:%02d.%03d", m, s, f);
     }
 
+    /** 1:02.3 (tenths) for compact displays. */
+    static String shortTime(long ms) {
+        ms = Math.max(0, ms);
+        long h = ms / 3600000, m = ms / 60000 % 60, s = ms / 1000 % 60, t = ms / 100 % 10;
+        return h > 0 ? String.format(Locale.US, "%d:%02d:%02d.%d", h, m, s, t)
+                : String.format(Locale.US, "%d:%02d.%d", m, s, t);
+    }
+
     static String length(long ms) {
         double s = ms / 1000.0;
         if (s < 60) return String.format(Locale.US, "%.1f s", s);
