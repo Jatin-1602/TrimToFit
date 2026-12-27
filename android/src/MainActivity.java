@@ -1,490 +1,501 @@
-package app.trimtofit.check;
+package app.trimtofit;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.database.Cursor;
-import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.media.MediaPlayer;
 import android.net.Uri;
 import android.os.Bundle;
+import android.provider.DocumentsContract;
 import android.provider.OpenableColumns;
-import android.text.InputType;
 import android.view.*;
 import android.widget.*;
 import java.io.*;
+import java.nio.charset.StandardCharsets;
 import java.util.*;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.function.Consumer;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
-/** A separate client for testing the shared engine. Documents stay on the device. */
+/** Hosts the screens, runs jobs through the engine and keeps the latest result. */
 public class MainActivity extends Activity {
-    private static final int PICK = 10, SAVE = 11;
-    private static final int MINT = 0xff73e2c0, INK = 0xff10141c, PAPER = 0xfff1f5fb,
-            MUTED = 0xffb4bfd3, PANEL = 0xff1d2532, BUTTON = 0xff303c50;
-    private static final String[] TOOLS = {"Trim audio", "Change speed", "Convert / extract audio",
-            "Merge files", "YouTube", "Offline device check"};
-    private static final String[] MODES = {"trim","speed","convert","merge","youtube","check"};
-    private static final String[] AUDIO = {"MP3", "M4A", "WAV", "FLAC", "OGG", "AAC"};
-    private static final String[] DOWNLOAD = {"MP3", "M4A", "WAV", "FLAC", "OGG", "AAC", "Video + audio"};
-    private static final ExecutorService QUEUE = Executors.newSingleThreadExecutor();
-    private final ArrayList<Uri> inputs = new ArrayList<>();
-    private final ArrayList<String> names = new ArrayList<>();
-    private LinearLayout root, body, fileRows, resultBar;
-    private Spinner tools, format;
-    private EditText url, times;
-    private CheckBox keep;
-    private SeekBar speed;
-    private Button run, play;
-    private TextView report;
-    private ProgressBar progress;
-    private ScrollView scroll;
-    private boolean busy;
-    private File output;
-    private ResultStore results;
-    private String pendingSave;
-    private MediaPlayer player;
-    private Engine engine;
-    private int selection = -1;
-    private String savedUrl = "", savedRanges = "";
-    private int savedSpeed = 10;
-    private boolean savedKeep;
+    static final class Picked {
+        final Uri uri;
+        final String name;
+        Picked(Uri uri, String name) { this.uri = uri; this.name = name; }
+    }
 
-    private int dp(int n) {return Math.round(getResources().getDisplayMetrics().density*n);}
-    private GradientDrawable panel(int color) {
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(color);
-        bg.setCornerRadius(dp(14));
-        return bg;
+    /** What a finished job produced. */
+    static final class Result {
+        JSONObject json;
+        File media;            // published result (Preview / Save as)
+        long durationMs;
+        List<File> parts = new ArrayList<>();
+        byte[] peaks;
     }
-    private LinearLayout group(boolean horizontal) {
-        LinearLayout row = new LinearLayout(this);
-        row.setOrientation(horizontal ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
-        return row;
-    }
-    private void add(LinearLayout parent, View view, int top) {
-        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-1,-2);
-        p.topMargin = dp(top);
-        parent.addView(view,p);
-    }
-    private void cell(LinearLayout parent, View v, float weight) {
-        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(weight==0 ? dp(46) : 0, -2, weight);
-        if (parent.getChildCount()>0) p.leftMargin = dp(6);
-        p.gravity = Gravity.CENTER_VERTICAL;
-        parent.addView(v,p);
-    }
-    private TextView text(String value,int size,int color,boolean bold) {
-        TextView t = new TextView(this);
-        t.setText(value);
-        t.setTextColor(color);
-        t.setTextSize(size);
-        if (bold) t.setTypeface(Typeface.DEFAULT_BOLD);
-        return t;
-    }
-    private Button button(String label, boolean primary, Runnable click) {
-        Button b = new Button(this);
-        b.setText(label);
-        b.setAllCaps(false);
-        b.setTextSize(15);
-        b.setBackground(panel(primary ? MINT : BUTTON));
-        b.setTextColor(primary ? INK : PAPER);
-        b.setPadding(dp(6),dp(9),dp(6),dp(9));
-        b.setMinHeight(dp(48));
-        b.setMinimumWidth(0);
-        b.setOnClickListener(v -> {if (!busy) click.run();});
-        return b;
-    }
-    private Spinner choices(String[] values) {
-        Spinner s = new Spinner(this);
-        ArrayAdapter<String> a = new ArrayAdapter<>(this,android.R.layout.simple_spinner_item,values);
-        a.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
-        s.setAdapter(a);
-        s.setMinimumHeight(dp(50));
-        return s;
-    }
-    private EditText input(String hint, boolean multiline) {
-        EditText t = new EditText(this);
-        t.setTextColor(PAPER);
-        t.setHintTextColor(MUTED);
-        t.setHint(hint);
-        t.setTextSize(16);
-        t.setMinLines(multiline ? 2 : 1);
-        t.setInputType(InputType.TYPE_CLASS_TEXT | (multiline ?
-                InputType.TYPE_TEXT_FLAG_MULTI_LINE : InputType.TYPE_TEXT_VARIATION_URI));
-        t.setSingleLine(!multiline);
-        return t;
-    }
+
+    interface Done { void done(Result result); }
+
+    private static final int PICK = 10, SAVE = 11, TREE = 12;
+    private static final ExecutorService QUEUE = Executors.newSingleThreadExecutor();
+    Ui ui;
+    Engine engine;
+    ResultStore results;
+    JSONObject help;
+    SharedPreferences prefs;
+    private FrameLayout overlay, content;
+    private LinearLayout statusBar, resultBar, nav;
+    private TextView statusText, resultText, headerTitle, headerSummary;
+    private ProgressBar statusProgress;
+    private Button playResult;
+    private final Map<String, Screen> screens = new LinkedHashMap<>();
+    private final Map<String, Button> tabs = new LinkedHashMap<>();
+    String current;
+    boolean busy;
+    private File output;
+    private MediaPlayer player;
+    private Consumer<List<Picked>> onPicked;
+    private Consumer<Uri> onFolder;
+    private File pendingSave;
+    private Tour tour;
+
+    // ------------------------------------------------------------------ setup
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
+        ui = new Ui(this);
         engine = new Engine(this);
         results = new ResultStore(getNoBackupFilesDir());
-        pendingSave = state == null ? null : state.getString("pendingSave");
+        prefs = getSharedPreferences("trimtofit", MODE_PRIVATE);
+        help = loadHelp();
+        getWindow().setStatusBarColor(Ui.BG);
+        getWindow().setNavigationBarColor(Ui.PANEL);
         File cache = getCacheDir();
         QUEUE.execute(() -> {
             results.tidy();
-            File[] stale = cache.listFiles(file -> file.getName().startsWith("job-")
-                    && file.lastModified() < System.currentTimeMillis() - 86400000L);
-            if (stale!=null) for (File file:stale) ResultStore.remove(file);
+            File[] stale = cache.listFiles(f -> (f.getName().startsWith("job-") || f.getName().startsWith("parts-"))
+                    && f.lastModified() < System.currentTimeMillis() - 86400000L);
+            if (stale != null) for (File f : stale) ResultStore.remove(f);
         });
-        scroll = new ScrollView(this);
-        scroll.setFillViewport(true);
-        root = group(false);
-        root.setPadding(dp(20), dp(18), dp(20), dp(32));
-        scroll.addView(root);
-        if (android.os.Build.VERSION.SDK_INT >= 35) {
-            scroll.setOnApplyWindowInsetsListener((v, insets) -> {
-                v.setPadding(insets.getSystemWindowInsetLeft(),insets.getSystemWindowInsetTop(),
-                        insets.getSystemWindowInsetRight(),insets.getSystemWindowInsetBottom());
-                return insets;
-            });
-        }
-        setContentView(scroll);
-        LinearLayout title = group(true);
-        cell(title,text("TrimToFit",29,PAPER,true),1);
-        Button check = button("Device check",false,()->tools.setSelection(5));
-        cell(title,check,.84f);
-        add(root,title,0);
-        add(root,text("TOOL",12,MINT,true),22);
-        tools = choices(TOOLS);
-        add(root, tools,0);
-        body = group(false);
-        body.setBackground(panel(PANEL));
-        body.setPadding(dp(15), dp(15), dp(15), dp(15));
-        add(root,body,10);
-        run = button("Process",true,this::start);
-        add(root, run,16);
-        progress = new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);
-        progress.setIndeterminate(true);
-        progress.setVisibility(View.GONE);
-        add(root,progress,10);
-        report = text("Preview the result, then save a copy.",15,MUTED,false);
-        report.setTextIsSelectable(true);
-        add(root,report,14);
-        resultBar = group(true);
-        play = button("Preview",false,this::listen);
-        cell(resultBar,play,1);
-        cell(resultBar,button("Save copy",true,this::save),1);
-        Button clear = button("×",false,this::discard);
-        clear.setContentDescription("Clear private result");
-        cell(resultBar,clear,0);
+
+        FrameLayout root = new FrameLayout(this);
+        root.setBackgroundColor(Ui.BG);
+        LinearLayout frame = ui.column();
+        root.addView(frame, new FrameLayout.LayoutParams(-1, -1));
+        overlay = new FrameLayout(this);
+        overlay.setVisibility(View.GONE);
+        root.addView(overlay, new FrameLayout.LayoutParams(-1, -1));
+        root.setOnApplyWindowInsetsListener((v, insets) -> {
+            frame.setPadding(insets.getSystemWindowInsetLeft(), insets.getSystemWindowInsetTop(),
+                    insets.getSystemWindowInsetRight(), insets.getSystemWindowInsetBottom());
+            return insets;
+        });
+        setContentView(root);
+
+        // header: app name, screen title + info, one-line summary
+        LinearLayout header = ui.column();
+        header.setPadding(ui.dp(18), ui.dp(10), ui.dp(18), ui.dp(6));
+        LinearLayout titleRow = ui.row();
+        headerTitle = ui.text("", 22, Ui.TEXT, true);
+        titleRow.addView(headerTitle, new LinearLayout.LayoutParams(0, -2, 1));
+        Button info = ui.icon("ⓘ", "How to use this screen", () -> showHelp(current));
+        info.setBackground(null);
+        info.setTextColor(Ui.MUTED);
+        ui.cell(titleRow, info, 0);
+        header.addView(titleRow);
+        headerSummary = ui.hint("");
+        header.addView(headerSummary);
+        frame.addView(header);
+
+        content = new FrameLayout(this);
+        frame.addView(content, new LinearLayout.LayoutParams(-1, 0, 1));
+
+        // status bar (while a job runs)
+        statusBar = ui.row();
+        statusBar.setBackgroundColor(Ui.PANEL);
+        statusBar.setPadding(ui.dp(14), ui.dp(8), ui.dp(10), ui.dp(8));
+        LinearLayout statusCol = ui.column();
+        statusText = ui.text("", 14, Ui.TEXT, false);
+        statusCol.addView(statusText);
+        statusProgress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        statusProgress.setMax(1000);
+        statusProgress.setProgressTintList(android.content.res.ColorStateList.valueOf(Ui.ACCENT));
+        statusCol.addView(statusProgress);
+        statusBar.addView(statusCol, new LinearLayout.LayoutParams(0, -2, 1));
+        Button cancel = ui.button("Cancel", 0xff8b2f2f, () -> {
+            engine.cancel();
+            statusText.setText("Cancelling…");
+        });
+        ui.cell(statusBar, cancel, 0).getLayoutParams().width = ui.dp(86);
+        statusBar.setVisibility(View.GONE);
+        frame.addView(statusBar);
+
+        // result bar (latest result)
+        resultBar = ui.row();
+        resultBar.setBackgroundColor(0xff23262b);
+        resultBar.setPadding(ui.dp(14), ui.dp(6), ui.dp(10), ui.dp(6));
+        resultText = ui.text("", 13, Ui.TEXT, false);
+        resultText.setMaxLines(2);
+        resultBar.addView(resultText, new LinearLayout.LayoutParams(0, -2, 1));
+        playResult = ui.icon("▶", "Play the result", this::togglePlayResult);
+        ui.cell(resultBar, playResult, 0);
+        Button saveBtn = ui.button("Save as…", Ui.ACCENT, () -> save(output));
+        saveBtn.setTooltipText("Choose where to save the result");
+        ui.cell(resultBar, saveBtn, 0).getLayoutParams().width = ui.dp(96);
+        Button discard = ui.icon("✕", "Clear this result", this::discardResult);
+        ui.cell(resultBar, discard, 0);
         resultBar.setVisibility(View.GONE);
-        add(root,resultBar,14);
-        tools.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
-            public void onItemSelected(AdapterView<?> parent, View v, int pos, long id) {
-                if (selection!=pos) drawTool(pos);
-            }
-            public void onNothingSelected(AdapterView<?> parent) {}
-        });
-        drawTool(0);
+        frame.addView(resultBar);
+
+        // bottom navigation
+        nav = ui.row();
+        nav.setBackgroundColor(Ui.PANEL);
+        nav.setPadding(ui.dp(4), ui.dp(2), ui.dp(4), ui.dp(2));
+        frame.addView(nav);
+        addScreen("trim", "✂", "Trim", new TrimScreen(this));
+        addScreen("convert", "⇄", "Convert", new ConvertScreen(this));
+        addScreen("merge", "⧉", "Merge", new MergeScreen(this));
+        addScreen("youtube", "⤓", "YouTube", new YouTubeScreen(this));
+        addScreen("help", "?", "Help", new HelpScreen(this));
+
+        show("trim");
         output = results.current();
-        if (output != null) {
-            report.setText("Last result available\n" + output.getName());
-            resultBar.setVisibility(View.VISIBLE);
+        if (output != null) showResult(output, -1, false);
+        if (!prefs.getBoolean("tour_done", false)) content.postDelayed(this::startTour, 600);
+    }
+
+    private JSONObject loadHelp() {
+        try (InputStream in = getAssets().open("help.json")) {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            Engine.copy(in, out);
+            return new JSONObject(new String(out.toByteArray(), StandardCharsets.UTF_8));
+        } catch (Exception e) {
+            return new JSONObject();
         }
     }
 
-    private void drawTool(int pos) {
-        if (selection==0) {savedRanges=times.getText().toString(); savedKeep=keep.isChecked();}
-        if (selection==1) savedSpeed=speed.getProgress();
-        if (selection==4) savedUrl=url.getText().toString();
-        selection=pos;
-        body.removeAllViews();
-        if (pos<4) {
-            add(body,text(pos==3 ? "Files in playback order" : "Audio or video",17,PAPER,true),0);
-            fileRows=group(false);
-            add(body,fileRows,4);
-            renderFiles();
-            LinearLayout pickRow=group(true);
-            cell(pickRow,button(pos==3 ? "Add files" : "Choose file",false,this::pick),1);
-            if (pos==3) cell(pickRow,button("Clear list",false,()->{
-                inputs.clear(); names.clear(); renderFiles();
-            }),.7f);
-            add(body,pickRow,8);
-        }
-        if (pos==0) {
-            add(body,text("Time ranges",17,PAPER,true),20);
-            add(body,text("One per line. Use seconds or h:mm:ss.sss.",14,MUTED,false),5);
-            times=input("0:03 - 0:10\n0:30 - 0:45.500",true);
-            times.setText(savedRanges);
-            add(body,times,4);
-            keep=new CheckBox(this);
-            keep.setText("Keep only these ranges");
-            keep.setChecked(savedKeep);
-            add(body,keep,4);
-            add(body,text("When this box is clear, the listed ranges are removed.",13,MUTED,false),0);
-        } else if (pos==1) {
-            TextView speedText=text("",17,PAPER,true);
-            add(body,speedText,18);
-            speed=new SeekBar(this);
-            speed.setMax(30);
-            speed.setMinimumHeight(dp(48));
-            speed.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
-                public void onProgressChanged(SeekBar bar,int n,boolean user) {
-                    speedText.setText(String.format(Locale.US,"Speed   %.2f×",.5+n*.05));
-                }
-                public void onStartTrackingTouch(SeekBar s) {}
-                public void onStopTrackingTouch(SeekBar s) {}
-            });
-            speed.setProgress(savedSpeed);
-            speedText.setText(String.format(Locale.US,"Speed   %.2f×",.5+savedSpeed*.05));
-            add(body,speed,6);
-        } else if (pos==4) {
-            add(body,text("YouTube link",17,PAPER,true),0);
-            url=input("https://youtu.be/…",false);
-            url.setText(savedUrl);
-            add(body,url,8);
-            add(body,text("Choose one recorded video you have permission to download.",14,MUTED,false),6);
-        } else if (pos==5) {
-            add(body,text("Test this phone",19,PAPER,true),0);
-            add(body,text("Creates a two-second tone, tests six audio formats, trimming, speed and merging, then loads the YouTube tools. This check runs offline.",15,MUTED,false),10);
-        }
-        if (pos!=5) {
-            add(body,text("Output",15,MINT,true),15);
-            format=choices(pos==4 ? DOWNLOAD : AUDIO);
-            add(body,format,0);
-        }
-        run.setText(new String[]{"Apply ranges","Change speed","Convert to audio","Merge in order",
-                "Download","Run offline check"}[pos]);
+    private void addScreen(String key, String symbol, String label, Screen screen) {
+        screens.put(key, screen);
+        Button tab = new Button(this);
+        tab.setAllCaps(false);
+        tab.setText(symbol + "\n" + label);
+        tab.setTextSize(12);
+        tab.setBackground(null);
+        tab.setStateListAnimator(null);
+        tab.setPadding(0, ui.dp(4), 0, ui.dp(4));
+        tab.setOnClickListener(v -> { if (!(tour != null && tour.active())) show(key); });
+        tab.setTooltipText(help.optJSONObject("screens") != null && help.optJSONObject("screens").has(key)
+                ? help.optJSONObject("screens").optJSONObject(key).optString("summary") : label);
+        nav.addView(tab, new LinearLayout.LayoutParams(0, -2, 1));
+        tabs.put(key, tab);
     }
 
-    private void renderFiles() {
-        fileRows.removeAllViews();
-        int count=selection==3 ? names.size() : Math.min(1,names.size());
-        for (int i=0; i<count; i++) {
-            final int index=i;
-            LinearLayout row=group(true);
-            cell(row,text((selection==3 ? (i+1)+". " : "")+names.get(i),14,MUTED,false),1);
-            if (selection==3) {
-                if (i>0) {
-                    Button up = button("↑",false,()->{
-                        Collections.swap(names,index,index-1);
-                        Collections.swap(inputs,index,index-1);
-                        renderFiles();
-                    });
-                    up.setContentDescription("Move up");
-                    cell(row,up,0);
-                }
-                Button delete=button("×",false,()->{names.remove(index);inputs.remove(index);renderFiles();});
-                delete.setContentDescription("Remove file");
-                cell(row,delete,0);
-            }
-            add(fileRows,row,6);
+    void show(String key) {
+        current = key;
+        Screen s = screens.get(key);
+        content.removeAllViews();
+        content.addView(s.view(), new FrameLayout.LayoutParams(-1, -1));
+        for (Map.Entry<String, Button> e : tabs.entrySet()) {
+            boolean on = e.getKey().equals(key);
+            e.getValue().setTextColor(on ? Ui.ACCENT : Ui.MUTED);
+            e.getValue().setTypeface(null, on ? android.graphics.Typeface.BOLD : android.graphics.Typeface.NORMAL);
         }
+        JSONObject info = help.optJSONObject("screens") == null ? null : help.optJSONObject("screens").optJSONObject(key);
+        headerTitle.setText(info != null ? info.optString("title", key) : key);
+        headerSummary.setText(info != null ? info.optString("summary", "") : "");
+        s.shown();
     }
-    private void pick() {
+
+    View tab(String key) { return tabs.get(key); }
+
+    Screen screen(String key) { return screens.get(key); }
+
+    // ------------------------------------------------------------------ files
+    void pick(boolean multiple, Consumer<List<Picked>> done) {
+        onPicked = done;
         Intent open = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE);
-        open.setType("*/*").putExtra(Intent.EXTRA_MIME_TYPES,new String[]{"audio/*","video/*","application/ogg"})
-            .putExtra(Intent.EXTRA_ALLOW_MULTIPLE,selection==3);
-        try { startActivityForResult(open,PICK); }
+        open.setType("*/*").putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"audio/*", "video/*", "application/ogg"})
+                .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, multiple);
+        try { startActivityForResult(open, PICK); } catch (Exception e) { error(e); }
+    }
+
+    void pickFolder(Consumer<Uri> done) {
+        onFolder = done;
+        try { startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), TREE); }
         catch (Exception e) { error(e); }
     }
-    private void addUri(Uri uri) {
-        if (uri==null || !"content".equals(uri.getScheme())) return;
-        String title = "Clip "+(names.size()+1);
-        try (Cursor c=getContentResolver().query(uri,new String[]{OpenableColumns.DISPLAY_NAME},null,null,null)) {
-            if (c!=null && c.moveToFirst() && !c.isNull(0)) title=c.getString(0);
+
+    private String nameOf(Uri uri) {
+        String title = "audio";
+        try (Cursor c = getContentResolver().query(uri, new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+            if (c != null && c.moveToFirst() && !c.isNull(0)) title = c.getString(0);
         } catch (Exception ignored) {}
-        inputs.add(uri);
-        names.add(title);
+        return title;
     }
-    @Override protected void onActivityResult(int code,int result,Intent data) {
-        super.onActivityResult(code,result,data);
-        String requested = pendingSave;
-        if (code == SAVE) pendingSave = null;
-        if (result!=RESULT_OK || data==null) return;
-        if (code==PICK) {
-            if (selection!=3) {inputs.clear();names.clear();}
-            if (data.getClipData()!=null) {
-                for (int i=0; i<data.getClipData().getItemCount(); i++)
-                    addUri(data.getClipData().getItemAt(i).getUri());
-            } else addUri(data.getData());
-            renderFiles();
-        } else if (code==SAVE && data.getData()!=null) {
-            if (!hasResult()) return;
-            if (requested == null || !requested.equals(output.getParentFile().getName())) {
-                error(new IOException("The selected result changed. Choose Save copy again."));
-                return;
+
+    /** Copy a picked document into app storage once, for repeated jobs on the same file. */
+    void importFile(Picked picked, Consumer<File> done) {
+        lock(true, "Opening " + picked.name + "…");
+        QUEUE.execute(() -> {
+            File dir = new File(getCacheDir(), "sources");
+            ResultStore.remove(dir);
+            dir.mkdirs();
+            String safe = picked.name.replaceAll("[\\\\/:*?\"<>|]", "_");
+            File local = new File(dir, safe.isEmpty() ? "audio" : safe);
+            try (InputStream in = getContentResolver().openInputStream(picked.uri);
+                 OutputStream out = new FileOutputStream(local)) {
+                Engine.copy(in, out);
+                post(() -> { lock(false, null); done.accept(local); });
+            } catch (Exception e) {
+                post(() -> error(e));
             }
-            final Uri target=data.getData();
-            final File file=output;
-            lock(true);
-            report.setText("Saving…");
-            QUEUE.execute(()->{
-                try (InputStream in=ResultStore.open(file);
-                     OutputStream out=getContentResolver().openOutputStream(target,"w")) {
-                    Engine.copy(in,out);
-                } catch (Exception e) {
-                    post(()->error(e));
-                    return;
+        });
+    }
+
+    @Override protected void onActivityResult(int code, int result, Intent data) {
+        super.onActivityResult(code, result, data);
+        if (code == PICK) {
+            Consumer<List<Picked>> callback = onPicked;
+            onPicked = null;
+            if (result != RESULT_OK || data == null || callback == null) return;
+            List<Picked> list = new ArrayList<>();
+            if (data.getClipData() != null) {
+                for (int i = 0; i < data.getClipData().getItemCount(); i++) {
+                    Uri u = data.getClipData().getItemAt(i).getUri();
+                    list.add(new Picked(u, nameOf(u)));
                 }
-                post(()->{
-                    lock(false);
-                    report.setTextColor(MINT);
-                    report.setText("Saved a copy of "+file.getName());
-                });
+            } else if (data.getData() != null) {
+                list.add(new Picked(data.getData(), nameOf(data.getData())));
+            }
+            if (!list.isEmpty()) callback.accept(list);
+        } else if (code == TREE) {
+            Consumer<Uri> callback = onFolder;
+            onFolder = null;
+            if (result == RESULT_OK && data != null && data.getData() != null && callback != null)
+                callback.accept(data.getData());
+        } else if (code == SAVE) {
+            File file = pendingSave;
+            pendingSave = null;
+            if (result != RESULT_OK || data == null || data.getData() == null || file == null) return;
+            Uri target = data.getData();
+            lock(true, "Saving…");
+            QUEUE.execute(() -> {
+                try (InputStream in = ResultStore.open(file);
+                     OutputStream out = getContentResolver().openOutputStream(target, "w")) {
+                    Engine.copy(in, out);
+                    post(() -> { lock(false, null); toast("Saved " + file.getName()); });
+                } catch (Exception e) {
+                    post(() -> error(e));
+                }
             });
         }
     }
-    private void setEnabled(View v,boolean on) {
-        v.setEnabled(on);
-        if (v instanceof ViewGroup && !(v instanceof Spinner)) {
-            ViewGroup g=(ViewGroup)v;
-            for (int i=0;i<g.getChildCount();i++) setEnabled(g.getChildAt(i),on);
-        }
-    }
-    private void lock(boolean on) {
-        busy=on;
-        if (on) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        tools.setEnabled(!on);
-        setEnabled(body,!on);
-        run.setEnabled(!on);
-        run.setAlpha(on ? .5f : 1f);
-        progress.setVisibility(on ? View.VISIBLE : View.GONE);
-        resultBar.setVisibility(output!=null && !on ? View.VISIBLE : View.GONE);
-    }
-    private void post(Runnable task) {
-        runOnUiThread(()->{if (!isFinishing() && !isDestroyed()) task.run();});
-    }
-    private boolean hasResult() {
-        if (ResultStore.readable(output)) return true;
-        stop();
-        output = null;
-        error(new IOException(ResultStore.MISSING));
-        return false;
+
+    static String mime(String name) {
+        String ext = name.substring(name.lastIndexOf('.') + 1).toLowerCase(Locale.US);
+        if (ext.equals("m4a")) return "audio/mp4";
+        if (ext.equals("aac")) return "audio/aac";
+        String m = android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext);
+        return m == null ? "application/octet-stream" : m;
     }
 
-    private void discard() {
-        if (!hasResult()) return;
-        final File target = output;
-        new android.app.AlertDialog.Builder(this)
-            .setTitle("Clear this result?")
-            .setMessage("This removes the app's private copy. Files saved elsewhere stay in place.")
-            .setNegativeButton("Cancel",null)
-            .setPositiveButton("Clear", (dialog,which)->{
-                stop();
-                lock(true);
-                QUEUE.execute(()->{
-                    try {
-                        results.discard(target);
-                        post(()->{
-                            output = null;
-                            lock(false);
-                            report.setTextColor(MUTED);
-                            report.setText("Private copy cleared.");
-                        });
-                    } catch (IOException e) {post(()->error(e));}
-                });
-            }).show();
-    }
-
-    private void error(Exception e) {
-        if (output != null && !ResultStore.readable(output)) {
-            stop();
-            output = null;
-        }
-        lock(false);
-        report.setTextColor(0xffffb4a6);
-        String msg=e.getMessage();
-        report.setText((msg==null ? e.toString() : msg)+(output==null ? "" : "\nAvailable result • "+output.getName()));
-        bottom();
-    }
-    private void bottom() {scroll.post(()->scroll.fullScroll(View.FOCUS_DOWN));}
-    private void start() {
-        final int pos=selection;
-        final List<Uri> files=new ArrayList<>(inputs);
-        final JSONObject job=new JSONObject();
+    void save(File file) {
+        if (file == null || !ResultStore.readable(file)) { error(new IOException(ResultStore.MISSING)); return; }
+        stopPlayback();
+        pendingSave = file;
         try {
-            if (pos<4 && files.isEmpty()) throw new IOException("Choose a file first.");
-            if (pos==3 && files.size()<2) throw new IOException("Add at least two files.");
-            job.put("mode",MODES[pos]);
-            if (pos<4) job.put("title",pos==3 ? "merged" : names.get(0));
-            if (pos==0) job.put("ranges",times.getText().toString()).put("keep",keep.isChecked());
-            if (pos==1) job.put("speed",.5+speed.getProgress()*.05);
-            if (pos==4) job.put("url",url.getText().toString().trim());
-            if (pos!=5) job.put("format",format.getSelectedItemPosition()==6 ? "video" :
-                    format.getSelectedItem().toString().toLowerCase(Locale.US));
-        } catch(Exception e) {error(e);return;}
-        stop();
-        lock(true);
-        report.setTextColor(MUTED);
-        report.setText("Preparing…");
-        bottom();
-        QUEUE.execute(()->{
-            File work=new File(getCacheDir(),"job-"+UUID.randomUUID());
+            startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                    .setType(mime(file.getName())).putExtra(Intent.EXTRA_TITLE, file.getName()), SAVE);
+        } catch (Exception e) { pendingSave = null; error(e); }
+    }
+
+    /** Write files into a folder the user picked (Export parts). */
+    void saveAll(List<File> files, Uri tree) {
+        lock(true, "Saving " + files.size() + " files…");
+        QUEUE.execute(() -> {
             try {
-                if (!work.mkdirs()) throw new IOException("Cannot create work folder.");
-                job.put("work",work.getAbsolutePath());
-                JSONArray paths=new JSONArray();
-                int count=pos>=4 ? 0 : pos==3 ? files.size() : 1;
-                for (int i=0;i<count;i++) {
-                    String message="Reading file "+(i+1)+" of "+count+"…";
-                    post(()->report.setText(message));
-                    File local=new File(work,"input-"+i+".media");
-                    try (InputStream in=getContentResolver().openInputStream(files.get(i));
-                         OutputStream out=new FileOutputStream(local)) {Engine.copy(in,out);}
+                Uri parent = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree));
+                for (File f : files) {
+                    Uri doc = DocumentsContract.createDocument(getContentResolver(), parent, mime(f.getName()), f.getName());
+                    if (doc == null) throw new IOException("Cannot create " + f.getName());
+                    try (InputStream in = new FileInputStream(f);
+                         OutputStream out = getContentResolver().openOutputStream(doc, "w")) {
+                        Engine.copy(in, out);
+                    }
+                }
+                post(() -> { lock(false, null); toast("Saved " + files.size() + " files"); });
+            } catch (Exception e) {
+                post(() -> error(e));
+            } finally {
+                if (!files.isEmpty()) ResultStore.remove(files.get(0).getParentFile());
+            }
+        });
+    }
+
+    // ------------------------------------------------------------------ jobs
+    /** Run a worker job. inputs are Files (already local) or Pickeds (copied first). */
+    void run(String message, JSONObject job, List<?> inputs, Done done) {
+        if (busy) return;
+        stopPlayback();
+        lock(true, message);
+        QUEUE.execute(() -> {
+            File work = new File(getCacheDir(), "job-" + UUID.randomUUID());
+            try {
+                if (!work.mkdirs()) throw new IOException("Cannot create a work folder. Check free storage.");
+                job.put("work", work.getAbsolutePath());
+                JSONArray paths = new JSONArray();
+                for (int i = 0; i < inputs.size(); i++) {
+                    Object in = inputs.get(i);
+                    if (in instanceof File) { paths.put(((File) in).getAbsolutePath()); continue; }
+                    Picked p = (Picked) in;
+                    final int n = i + 1;
+                    post(() -> statusText.setText("Reading file " + n + " of " + inputs.size() + "…"));
+                    File local = new File(work, "input-" + i + ".media");
+                    try (InputStream src = getContentResolver().openInputStream(p.uri);
+                         OutputStream dst = new FileOutputStream(local)) { Engine.copy(src, dst); }
                     paths.put(local.getAbsolutePath());
                 }
-                job.put("inputs",paths);
-                JSONObject done=engine.process(job,msg->post(()->report.setText(msg)));
-                long duration = done.getLong("duration");
-                File next = results.publish(work,new File(done.getString("output")));
-                String info=String.format(Locale.US,"%s%s  ·  %.2f s  ·  %.1f KB",
-                    pos==5 ? "Offline check passed. Live YouTube was not tested.\n" : "Ready to save\n",
-                    next.getName(), duration/1000.,next.length()/1024.);
-                post(()->{
-                    output = next;
-                    if (!hasResult()) return;
-                    lock(false);
-                    report.setTextColor(MINT);
-                    report.setText(info);
-                    bottom();
+                job.put("inputs", paths);
+                JSONObject json = engine.process(job, new Engine.Listener() {
+                    public void status(String text) { post(() -> statusText.setText(text)); }
+                    public void progress(double f) {
+                        post(() -> { statusProgress.setIndeterminate(false); statusProgress.setProgress((int) (f * 1000)); });
+                    }
                 });
-            } catch(Exception e) {
-                post(()->error(e));
+                Result r = new Result();
+                r.json = json;
+                String kind = json.optString("kind");
+                if (kind.equals("media")) {
+                    r.durationMs = json.optLong("duration", -1);
+                    r.media = results.publish(work, new File(json.getString("output")));
+                } else if (kind.equals("peaks")) {
+                    r.durationMs = json.optLong("duration", 0);
+                    r.peaks = java.nio.file.Files.readAllBytes(new File(json.getString("output")).toPath());
+                } else if (kind.equals("parts")) {
+                    File keep = new File(getCacheDir(), "parts-" + UUID.randomUUID());
+                    keep.mkdirs();
+                    JSONArray list = json.getJSONArray("outputs");
+                    for (int i = 0; i < list.length(); i++) {
+                        File src = new File(list.getString(i)), dst = new File(keep, src.getName());
+                        if (!src.renameTo(dst)) throw new IOException("Cannot keep " + src.getName());
+                        r.parts.add(dst);
+                    }
+                }
+                post(() -> {
+                    lock(false, null);
+                    if (r.media != null) { output = r.media; showResult(r.media, r.durationMs, false); }
+                    done.done(r);
+                });
+            } catch (Engine.Cancelled c) {
+                post(() -> { lock(false, null); toast("Cancelled"); });
+            } catch (Exception e) {
+                post(() -> error(e));
             } finally {
-                // All published results live outside the scratch tree.
                 ResultStore.remove(work);
             }
         });
     }
-    private void stop() {
-        if (player!=null) {player.release();player=null;}
-        if (play!=null) play.setText("Preview");
+
+    void lock(boolean on, String message) {
+        busy = on;
+        if (on) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        statusBar.setVisibility(on ? View.VISIBLE : View.GONE);
+        if (on) {
+            statusText.setText(message);
+            statusProgress.setIndeterminate(true);
+        }
+        for (Screen s : screens.values()) s.busy(on);
+        for (Button t : tabs.values()) t.setEnabled(!on);
     }
-    private void listen() {
-        if (player!=null) {stop();return;}
-        if (!hasResult()) return;
+
+    void post(Runnable task) { runOnUiThread(() -> { if (!isFinishing() && !isDestroyed()) task.run(); }); }
+
+    void toast(String text) { Toast.makeText(this, text, Toast.LENGTH_SHORT).show(); }
+
+    void error(Exception e) {
+        lock(false, null);
+        String msg = e.getMessage();
+        new AlertDialog.Builder(this).setTitle("Something went wrong")
+                .setMessage(msg == null ? e.toString() : msg)
+                .setPositiveButton("OK", null).show();
+    }
+
+    // ------------------------------------------------------------------ result + playback
+    void showResult(File file, long durationMs, boolean autoPlay) {
+        output = file;
+        String info = file.getName() + (durationMs > 0 ? "\n" + Ui.length(durationMs) : "")
+                + String.format(Locale.US, "  ·  %.1f MB", file.length() / 1048576.0);
+        resultText.setText(info);
+        resultBar.setVisibility(View.VISIBLE);
+        if (autoPlay) togglePlayResult();
+    }
+
+    private void togglePlayResult() {
+        if (player != null) { stopPlayback(); return; }
+        if (output == null || !ResultStore.readable(output)) { error(new IOException(ResultStore.MISSING)); return; }
+        for (Screen s : screens.values()) s.stopPlayback();
         try {
-            player=new MediaPlayer();
-            try (FileInputStream media = ResultStore.open(output)) {
-                player.setDataSource(media.getFD());
-            }
-            player.setOnPreparedListener(mp->{if(mp==player) mp.start();});
-            player.setOnCompletionListener(mp->stop());
-            player.setOnErrorListener((mp,a,b)->{stop();report.setText("Preview unavailable. Save the file to play it in another app.");return true;});
-            play.setText("Stop");
+            player = new MediaPlayer();
+            try (FileInputStream media = ResultStore.open(output)) { player.setDataSource(media.getFD()); }
+            player.setOnPreparedListener(mp -> { if (mp == player) mp.start(); });
+            player.setOnCompletionListener(mp -> stopPlayback());
+            player.setOnErrorListener((mp, a, b) -> { stopPlayback(); toast("This format can't be previewed here. Save it and open it in another app."); return true; });
+            playResult.setText("■");
             player.prepareAsync();
-        } catch (Exception e) {stop();error(e);}
+        } catch (Exception e) { stopPlayback(); error(e); }
     }
-    private void save() {
-        if (!hasResult()) return;
-        stop();
-        String ext=output.getName().substring(output.getName().lastIndexOf('.')+1);
-        String mime=android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext);
-        if (ext.equals("m4a")) mime="audio/mp4";
-        try {
-            pendingSave = output.getParentFile().getName();
-            startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
-                .setType(mime==null ? "application/octet-stream" : mime)
-                .putExtra(Intent.EXTRA_TITLE,output.getName()),SAVE);
-        } catch(Exception e) {pendingSave=null;error(e);}
+
+    void stopPlayback() {
+        if (player != null) { player.release(); player = null; }
+        if (playResult != null) playResult.setText("▶");
     }
-    @Override protected void onSaveInstanceState(Bundle state) {
-        super.onSaveInstanceState(state);
-        state.putString("pendingSave",pendingSave);
+
+    private void discardResult() {
+        if (output == null) return;
+        final File target = output;
+        new AlertDialog.Builder(this).setTitle("Clear this result?")
+                .setMessage("This removes the app's private copy. Files you saved stay where they are.")
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Clear", (d, w) -> {
+                    stopPlayback();
+                    QUEUE.execute(() -> {
+                        try { results.discard(target); } catch (IOException ignored) {}
+                        post(() -> { output = null; resultBar.setVisibility(View.GONE); });
+                    });
+                }).show();
     }
-    @Override protected void onStop() {stop();super.onStop();}
+
+    // ------------------------------------------------------------------ help + tour
+    void showHelp(String key) {
+        show("help");
+        ((HelpScreen) screens.get("help")).open(key);
+    }
+
+    void startTour() {
+        if (tour != null && tour.active()) return;
+        show("trim");
+        tour = new Tour(this, overlay);
+        tour.start();
+    }
+
+    void tourFinished() {
+        prefs.edit().putBoolean("tour_done", true).apply();
+    }
+
+    @Override public void onBackPressed() {
+        if (tour != null && tour.active()) { tour.finish(); return; }
+        if (!"trim".equals(current)) { show("trim"); return; }
+        super.onBackPressed();
+    }
+
+    @Override protected void onStop() {
+        stopPlayback();
+        for (Screen s : screens.values()) s.stopPlayback();
+        super.onStop();
+    }
 }

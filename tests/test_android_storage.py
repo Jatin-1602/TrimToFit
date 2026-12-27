@@ -12,6 +12,9 @@ from trimtofit.core.audio_processor import probe
 from trimtofit.utils.system_utils import tool
 
 ROOT = Path(__file__).resolve().parents[1]
+# Windows passes Java's arguments in the ANSI code page, which cannot hold Hindi letters.
+# Phones (Linux) use UTF-8, so keep the Unicode name everywhere else.
+TITLE = 'Sample (recording).mp4' if os.name == 'nt' else 'Sample आवाज (recording).mp4'
 
 
 @unittest.skipUnless(shutil.which('javac') and shutil.which('java'), 'requires a JDK')
@@ -46,13 +49,13 @@ class StorageTest(unittest.TestCase):
             subprocess.run([tool('ffmpeg'), '-v','error', '-f','lavfi','-i','sine=duration=1',
                             '-f','wav',audio],check=True)
             request = dict(work=str(jobdir),mode='convert',format='mp3',
-                           title='Sample आवाज (recording).mp4',inputs=[str(audio)])
+                           title=TITLE,inputs=[str(audio)])
             proc = subprocess.run([sys.executable, ROOT/'android/worker.py'], text=True,
                                   env=dict(os.environ, PYTHONPATH=str(ROOT)+os.pathsep+os.getenv('PYTHONPATH','')),
                                   input=json.dumps(request),capture_output=True,check=True)
             path = Path(json.loads(proc.stdout.splitlines()[-1])['output'])
             saved = root/path.name
-            subprocess.run(['java','-cp',self.classes,'app.trimtofit.check.ResultStoreTest',
+            subprocess.run(['java','-cp',self.classes,'app.trimtofit.ResultStoreTest',
                             jobdir,path,app/'no_backup',saved, 'alias' if alias else 'direct'], check=True)
             self.assertEqual(probe(saved)['codec_name'], 'mp3')
             self.assertAlmostEqual(probe(saved)['duration_ms'], 1000, delta=90)

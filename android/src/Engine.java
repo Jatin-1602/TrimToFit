@@ -1,4 +1,4 @@
-package app.trimtofit.check;
+package app.trimtofit;
 
 import android.content.Context;
 import android.system.Os;
@@ -9,12 +9,22 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 import org.json.JSONObject;
 
-/** Runs the shared Python engine in an isolated process with app-private files. */
+/** Runs the shared Python engine (worker.py) in its own process with app-private files. */
 final class Engine {
-    interface Status { void show(String text); }
+    interface Listener {
+        void status(String text);
+        void progress(double fraction);
+    }
+
+    static final class Cancelled extends IOException {
+        Cancelled() { super("Cancelled."); }
+    }
+
     private final Context app;
     private final File bin;
     private final File runtime;
+    private volatile Process current;
+    private volatile boolean cancelled;
 
     Engine(Context context) {
         app = context.getApplicationContext();
@@ -40,10 +50,11 @@ final class Engine {
         return path;
     }
 
-    private void install(Status progress) throws Exception {
-        String revision = String.valueOf(app.getPackageManager().getPackageInfo(app.getPackageName(),0).lastUpdateTime);
+    /** Unpack the tools once per app version. */
+    private void install(Listener progress) throws Exception {
+        String revision = String.valueOf(app.getPackageManager().getPackageInfo(app.getPackageName(), 0).lastUpdateTime);
         if (new File(runtime, revision).isFile()) return;
-        progress.show("Preparing the audio tools for first use…");
+        progress.status("Preparing the audio tools (first use only)…");
         File stage = new File(app.getNoBackupFilesDir(), "preparing");
         ResultStore.remove(stage);
         if (!stage.mkdirs()) throw new IOException("Cannot create the engine folder.");
@@ -59,9 +70,10 @@ final class Engine {
                 }
             }
         }
-        try (BufferedReader list = new BufferedReader(new FileReader(new File(stage,"links.tsv")))) {
+        try (BufferedReader list = new BufferedReader(new FileReader(new File(stage, "links.tsv")))) {
             String line;
             while ((line = list.readLine()) != null) {
+                if (line.isEmpty()) continue;
                 String[] pair = line.split("\t");
                 File alias = under(stage, pair[0]);
                 if (pair[1].startsWith("/") || pair[1].contains("..")) throw new IOException("Invalid alias.");
@@ -73,18 +85,29 @@ final class Engine {
         if (!stage.renameTo(runtime)) throw new IOException("Cannot install processing tools.");
     }
 
-    JSONObject process(JSONObject request, Status status) throws Exception {
-        install(status);
+    /** Stop the running job, if any. The waiting process() call throws Cancelled. */
+    void cancel() {
+        cancelled = true;
+        Process p = current;
+        if (p != null) p.destroy();
+    }
+
+    /** Run one job. Returns the worker's final {"done": true, ...} object. */
+    JSONObject process(JSONObject request, Listener listener) throws Exception {
+        cancelled = false;
+        install(listener);
+        if (cancelled) throw new Cancelled();
         File work = new File(request.getString("work"));
         File python = new File(runtime, "python/usr");
         File script = new File(runtime, "code/worker.py");
-        ProcessBuilder builder = new ProcessBuilder(new File(bin,"libpython.so").getAbsolutePath(),
+        ProcessBuilder builder = new ProcessBuilder(new File(bin, "libpython.so").getAbsolutePath(),
                 "-B", "-u", script.getAbsolutePath());
         builder.directory(work);
         builder.redirectErrorStream(true);
-        Map<String,String> env = builder.environment();
+        Map<String, String> env = builder.environment();
         env.put("LD_LIBRARY_PATH", python + "/lib:" + runtime + "/ffmpeg/usr/lib");
         env.put("PYTHONHOME", python.getAbsolutePath());
+        env.put("PYTHONPATH", new File(runtime, "code").getAbsolutePath());
         env.put("PYTHONUTF8", "1");
         env.put("PYTHONNOUSERSITE", "1");
         env.put("SSL_CERT_FILE", python + "/etc/tls/cert.pem");
@@ -93,8 +116,8 @@ final class Engine {
         env.put("TRIMTOFIT_FFMPEG", bin + "/libffmpeg.so");
         env.put("TRIMTOFIT_FFPROBE", bin + "/libffprobe.so");
         env.put("TRIMTOFIT_QJS", bin + "/libqjs.so");
-        status.show("Processing… Keep TrimToFit open.");
         Process child = builder.start();
+        current = child;
         String detail = "";
         JSONObject result = null;
         try {
@@ -112,16 +135,21 @@ final class Engine {
                         detail = line.substring(0, Math.min(420, line.length()));
                         continue;
                     }
-                    if (event.has("status")) status.show(event.getString("status"));
+                    if (event.has("status")) listener.status(event.getString("status"));
+                    if (event.has("progress")) listener.progress(event.getDouble("progress"));
                     if (event.has("error")) throw new IOException(event.getString("error"));
-                    if (event.has("output")) result = event;
+                    if (event.optBoolean("done")) result = event;
                 }
             }
             int exit = child.waitFor();
+            if (cancelled) throw new Cancelled();
             if (exit != 0 || result == null) throw new IOException("Engine stopped (" + exit + "). " + detail);
-            // ResultStore validates the returned file against this job before publication.
             return result;
+        } catch (IOException e) {
+            if (cancelled) throw new Cancelled();
+            throw e;
         } finally {
+            current = null;
             child.destroy();
         }
     }

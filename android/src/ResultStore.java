@@ -1,8 +1,9 @@
-package app.trimtofit.check;
+package app.trimtofit;
 
 import java.io.*;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
 import java.util.UUID;
 
 /**
@@ -75,8 +76,13 @@ final class ResultStore {
                 pointer.write(key.getBytes(StandardCharsets.US_ASCII));
                 pointer.getFD().sync();
             }
-            // Both entries are in the same app-private Android directory.
-            if (!staged.renameTo(latest)) throw new IOException("Cannot keep the new result.");
+            // Both entries are in the same app-private directory: replace the pointer atomically.
+            try {
+                Files.move(staged.toPath(), latest.toPath(), StandardCopyOption.REPLACE_EXISTING,
+                        StandardCopyOption.ATOMIC_MOVE);
+            } catch (IOException e) {
+                throw new IOException("Cannot keep the new result.", e);
+            }
             committed = true;
         } finally {
             if (!committed) {

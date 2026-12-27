@@ -243,3 +243,93 @@ TIPS = {
     "youtube.url": "Paste one video or Shorts link",
     "youtube.download": "Choose a folder, then download",
 }
+
+
+# ------------------------------------------------------------------ Android app
+# Exported to the APK as assets/help.json by android/build.py.
+ANDROID = {
+    "screens": {
+        "trim": {
+            "title": "Trim",
+            "summary": "Cut parts out, add effects, then save.",
+            "steps": [
+                "Tap Choose audio or video. The waveform appears.",
+                "Drag across the waveform to select a part. Drag the round dots to adjust it, drag "
+                "inside to move it, long-press it to delete it. Pinch with two fingers to zoom.",
+                "Choose Remove selections (cut them out) or Keep only selections.",
+                "Optional: tap Effects for volume, fades, noise reduction and more.",
+                "Tap Preview to hear the result, then Save as to keep it.",
+            ],
+            "tips": [
+                "Find silence selects pauses for you; remove them to tighten a talk or voice note.",
+                "Split evenly plus Export parts saves equal pieces as separate files.",
+                "Tap a selection in the list to type exact times like 1:02.250.",
+                "Without selections, Save applies only the effects to the whole file.",
+                "Long-press any small button to see what it does.",
+            ],
+        },
+        "convert": {
+            "title": "Convert",
+            "summary": "Change the format, pull sound out of a video, or change speed.",
+            "steps": ["Tap Choose audio or video.", "Pick the format and quality.",
+                      "Optional: move the speed slider (pitch stays the same).",
+                      "Tap Convert, then Save as in the bar at the bottom."],
+            "tips": ["MP3 plays everywhere. M4A suits iPhones. FLAC and WAV are full quality but large."],
+        },
+        "merge": {
+            "title": "Merge",
+            "summary": "Join files in the order you choose.",
+            "steps": ["Tap Add files (you can pick several).", "Use the arrows to set the order.",
+                      "Choose back to back, a silent gap or a crossfade.",
+                      "Tap Merge, then Save as."],
+            "tips": ["A crossfade of 2 to 4 seconds suits a music mix."],
+        },
+        "youtube": {
+            "title": "YouTube",
+            "summary": "Save one YouTube video as audio, or video with sound.",
+            "steps": ["Paste the link (Share > Copy link in the YouTube app).",
+                      "Pick a format.", "Tap Download, then Save as."],
+            "tips": ["Use only videos you have permission to download.",
+                     "If YouTube refuses, try again later or update TrimToFit."],
+        },
+        "help": {
+            "title": "Help",
+            "summary": "Guides, effects explained, troubleshooting and the tour.",
+            "steps": [], "tips": [],
+        },
+    },
+    "tour": [
+        {"screen": "trim", "target": "", "title": "Welcome to TrimToFit",
+         "text": "A quick tour of the main parts. You can replay it from Help."},
+        {"screen": "trim", "target": "trim:open", "title": "Open a file",
+         "text": "Start with a song, voice note or video from your phone."},
+        {"screen": "trim", "target": "trim:wave", "title": "Select on the waveform",
+         "text": "Drag to select a part, drag the dots to adjust, long-press to delete, pinch to zoom. "
+                 "Tap to move the playhead."},
+        {"screen": "trim", "target": "trim:effects", "title": "Effects",
+         "text": "Volume, fades, noise reduction, pitch, EQ and more, applied when you save."},
+        {"screen": "trim", "target": "trim:save", "title": "Preview and save",
+         "text": "Preview plays the finished sound. Save as asks where to keep it."},
+        {"screen": "trim", "target": "tab:convert", "title": "More tools",
+         "text": "Convert, Merge and YouTube are down here. Help has guides for each screen."},
+    ],
+    "troubleshooting": [
+        ["The first job takes a while",
+         "On first use the app unpacks its audio tools (about 125 MB). Later jobs start quickly."],
+        ["Preview says the format can't be played",
+         "Some formats don't play inside the app. Save the file and open it in your music app."],
+        ["YouTube download fails",
+         "Check the link opens in YouTube. YouTube sometimes refuses downloads; try again later."],
+        ["Not enough storage",
+         "Free some space: the app needs room for the original, the result and its tools."],
+        ["Something else",
+         "Run Help > Device check. It tests the audio tools offline and shows any error."],
+    ],
+    "credits": [
+        ["FFmpeg (GPL-3.0)", "audio and video processing, from youtubedl-android"],
+        ["Python (PSF License)", "runs the shared TrimToFit engine"],
+        ["yt-dlp (Unlicense)", "YouTube downloads"],
+        ["QuickJS (MIT)", "JavaScript for the YouTube downloader"],
+        ["youtubedl-android (GPL-3.0)", "packaging of FFmpeg and Python for Android"],
+    ],
+}

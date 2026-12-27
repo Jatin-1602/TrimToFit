@@ -1,4 +1,4 @@
-package app.trimtofit.check;
+package app.trimtofit;
 
 import java.io.*;
 import java.nio.file.Files;
