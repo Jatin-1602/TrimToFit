@@ -33,11 +33,12 @@ class WaveformView(tk.Canvas):
     """
 
     def __init__(self, master, ranges, on_change, on_seek, on_select=None,
-                 on_toggle_play=None, **kwargs):
+                 on_toggle_play=None, on_commit=None, **kwargs):
         super().__init__(master, bg=BG, highlightthickness=0, height=170, **kwargs)
         self.ranges = ranges
         self.on_change, self.on_seek = on_change, on_seek
         self.on_select, self.on_toggle_play = on_select, on_toggle_play
+        self.on_commit = on_commit or (lambda: None)   # a change is finished (for Undo)
         self.peaks = None
         self.duration = 0
         self.view = (0, 1)
@@ -54,8 +55,7 @@ class WaveformView(tk.Canvas):
         self.bind("<Button-3>", self._right_click)
         self.bind("<Motion>", self._hover)
         self.bind("<MouseWheel>", self._wheel)
-        self.bind("<space>", self._space)
-        self.bind("<Delete>", lambda e: self.delete_selected())
+
 
     # ----- public -----
     def load(self, peaks, duration_ms):
@@ -115,6 +115,7 @@ class WaveformView(tk.Canvas):
             self.selected = None
             self.on_change()
             self.redraw()
+            self.on_commit()
 
     # ----- coordinates -----
     def _width(self):
@@ -285,6 +286,7 @@ class WaveformView(tk.Canvas):
         self.ranges.sort(key=lambda r: (r[0], r[1]))
         self.on_change()
         self.redraw()
+        self.on_commit()
 
     def _seek(self, x):
         self.playhead = round(self.x_to_ms(x))
@@ -301,6 +303,7 @@ class WaveformView(tk.Canvas):
                 self.selected = None
             self.on_change()
             self.redraw()
+            self.on_commit()
 
     def _hover(self, event):
         if self.peaks is None or not self.enabled or self._drag:

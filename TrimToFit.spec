@@ -31,7 +31,7 @@ version_info = VSVersionInfo(
 
 datas = [(str(ICON), '.')] if ICON.exists() else []
 binaries = []
-hiddenimports = ['sounddevice', '_sounddevice', 'truststore', 'certifi']
+hiddenimports = ['sounddevice', '_sounddevice', 'truststore', 'certifi', 'mutagen']
 for package in ('customtkinter', 'yt_dlp', 'yt_dlp_ejs', '_sounddevice_data'):
     data, binary, hidden = collect_all(package)
     datas += data

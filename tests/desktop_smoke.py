@@ -5,6 +5,7 @@ Playback is replaced by a recorder, so the test makes no sound.
 from functools import partial
 import http.server
 from pathlib import Path
+import subprocess
 import sys
 import threading
 import time
@@ -15,6 +16,7 @@ from trimtofit.gui.app import AudioTrimmerApp  # noqa: E402
 from test_media import MediaTest, URL  # noqa: E402
 from trimtofit.core.audio_processor import Cancelled, probe  # noqa: E402
 from trimtofit.core.player import Player  # noqa: E402
+from trimtofit.utils.system_utils import tool  # noqa: E402
 
 
 def main():
@@ -163,6 +165,77 @@ def main():
             assert not (saved / 'never.mp3').exists()
             assert v.save_btn.cget('state') == 'normal'
 
+            # ---- Trim: undo/redo and keyboard shortcuts ----
+            class Key:
+                def __init__(self, keysym, state=0):
+                    self.keysym, self.state = keysym, state
+            v.mode_var.set('remove'); v.mode_changed()
+            v.restore([]); v.record()
+            before = v.snapshot()
+            v.add_range()
+            assert len(v.ranges) == 1
+            assert v.handle_key(Key('z', 0x0004)) and v.snapshot() == before        # Ctrl+Z
+            assert v.handle_key(Key('y', 0x0004)) and len(v.ranges) == 1           # Ctrl+Y
+            app.focus_set(); app.update()
+            v.select_range(None)
+            v.seek_to(500)
+            assert v.handle_key(Key('i'))                                           # mark in
+            v.handle_key(Key('Right'))                                              # +1 s
+            assert abs(wf.playhead - 1500) < 5, wf.playhead
+            assert v.handle_key(Key('o'))                                           # mark out
+            assert [500, 1500] in v.ranges, v.ranges
+            assert v.handle_key(Key('Delete')) and [500, 1500] not in v.ranges
+            v.handle_key(Key('Home'))
+            assert wf.playhead == 0
+            row_entry = v.rows[0].start._entry
+            row_entry.focus_set(); app.update()
+            assert not v.handle_key(Key('i'))          # typing in a time field is left alone
+            app.focus_set(); app.update()
+
+            # ---- Trim: effects, find silence, split and export parts ----
+            speech = root / 'speech.wav'
+            subprocess.run([tool('ffmpeg'), '-v', 'error', '-y', '-f', 'lavfi', '-i',
+                            'aevalsrc=if(lt(t\\,1)+gt(t\\,2)\\,0.4*sin(2*PI*300*t)\\,0):s=44100:d=3',
+                            str(speech)], check=True)
+            v.set_file(str(speech))
+            wait(lambda: v.duration)
+            with patch('trimtofit.gui.views.FindSilenceDialog',
+                       lambda master, on_find: on_find(-40, 500, 50)):
+                v.find_silence()
+                wait(lambda: not v.busy)
+            assert len(v.ranges) == 1 and abs(v.ranges[0][0] - 1050) < 40, v.ranges
+            assert v.mode_var.get() == 'remove'
+            v.tabs.set('Effects')
+            v.effects.gain.set(6, notify=True)
+            v.effects.fade_in.delete(0, 'end'); v.effects.fade_in.insert(0, '0.5')
+            v.effects._changed()
+            assert 'Effects (2 on)' in v.tabs._segmented_button._buttons_dict['Effects'].cget('text')
+            v.effects.fade_in.delete(0, 'end'); v.effects.fade_in.insert(0, 'abc')
+            v.on_save()
+            assert errors and 'red' in errors[-1]; errors.clear()
+            v.effects.fade_in.delete(0, 'end'); v.effects.fade_in.insert(0, '0.5')
+            v.options.format_combo.set('WAV'); v.options._sync()
+            save_as.append('no pause.wav')
+            click(v.on_save)
+            out = saved / 'no pause.wav'
+            assert abs(probe(out)['duration_ms'] - 2100) < 80, probe(out)['duration_ms']
+            v.effects.reset()
+            assert v.current_effects() is None
+            with patch('customtkinter.CTkInputDialog.get_input', lambda self: '3'):
+                v.split_evenly()
+            assert len(v.ranges) == 3 and v.mode_var.get() == 'keep'
+            with patch('tkinter.filedialog.askdirectory', return_value=str(saved / 'parts')):
+                click(v.export_parts)
+            parts = sorted((saved / 'parts').iterdir())
+            assert [p.name for p in parts] == ['speech_part1.wav', 'speech_part2.wav',
+                                               'speech_part3.wav'] or \
+                   [p.name for p in parts] == ['speech_part01.wav', 'speech_part02.wav',
+                                               'speech_part03.wav'], parts
+            assert all(abs(probe(p)['duration_ms'] - 1000) < 60 for p in parts)
+            v.handle_key(Key('z', 0x0004))
+            assert len(v.ranges) == 1          # undo the split
+            v.tabs.set('Selections')
+
             # ---- Speed ----
             app.select_speed_view()
             app.speed_view.set_file(str(MediaTest.audio))
@@ -197,6 +270,81 @@ def main():
             click(m.on_process, merge_locked)
             assert abs(probe(saved / 'both.mp3')['duration_ms'] - 6000) < 150
             assert m.add_btn.cget('state') == 'normal' and m.clear_btn.cget('state') == 'normal'
+
+            # Reorder and crossfade
+            m.move_file(1, -1)
+            assert m.selected_files == [str(MediaTest.clip), str(MediaTest.audio)]
+            m.move_file(0, -1)                       # already first: no change
+            assert m.selected_files[0] == str(MediaTest.clip)
+            m.join_combo.set('Crossfade'); m.join_changed()
+            m.join_seconds.delete(0, 'end'); m.join_seconds.insert(0, 'x')
+            m.on_process()
+            assert errors and 'seconds' in errors[-1]; errors.clear()
+            m.join_seconds.delete(0, 'end'); m.join_seconds.insert(0, '0.5')
+            save_as.append('xfade.wav')
+            m.options.format_combo.set('WAV'); m.options._sync()
+            click(m.on_process)
+            assert abs(probe(saved / 'xfade.wav')['duration_ms'] - 5500) < 100
+
+            # ---- Batch ----
+            app.show('batch')
+            b = app.batch_view
+            broken = root / 'broken.mp3'
+            broken.write_bytes(b'not audio')
+            b.files = [str(MediaTest.audio), str(broken), str(MediaTest.clip)]
+            b.output_folder = str(saved / 'batch')
+            b.effects.gain.set(-6, notify=True)
+            b.options.format_combo.set('MP3'); b.options._sync()
+            total = len(done)
+            b.on_process()
+            wait(lambda: not b.busy)
+            outs = sorted(p.name for p in (saved / 'batch').iterdir())
+            assert outs == ['clip_edited.mp3', 'tone_edited.mp3'], outs
+            assert 'failed' in b.status_label.cget('text'), b.status_label.cget('text')
+            errors.clear()   # the warning about the broken file
+
+            # ---- Tags & cover ----
+            app.show('tags')
+            tv = app.tags_view
+            tagged = saved / 'trim result.mp3'
+            tv.set_file(str(tagged))
+            tv.entries['title'].delete(0, 'end'); tv.entries['title'].insert(0, 'My song')
+            tv.entries['artist'].insert(0, 'Me')
+            tv.save_tags()
+            from trimtofit.core.tags import read_cover, read_tags
+            got = read_tags(tagged)
+            assert got['title'] == 'My song' and got['artist'] == 'Me', got
+            from PIL import Image
+            pic = root / 'pic.png'
+            Image.new('RGB', (32, 32), 'green').save(pic)
+            tv.apply_cover(str(pic))
+            assert read_cover(tagged)[1] == 'image/png' and tv.cover_image is not None
+            tv.apply_cover(None)
+            assert read_cover(tagged) is None
+            assert abs(probe(tagged)['duration_ms'] - 750) < 80   # audio untouched
+
+            # ---- Record (fake microphone, nothing is recorded) ----
+            from test_tags_recorder import FakeStream
+            app.show('record')
+            r = app.record_view
+            r.recorder.stream_factory = FakeStream
+            r.devices = [(0, 'Test microphone')]
+            r.device_combo.configure(values=['Test microphone']); r.device_combo.set('Test microphone')
+            r.toggle()
+            assert r.recorder.recording and r.save_btn.cget('state') == 'disabled'
+            stop_at = time.monotonic() + .8
+            wait(lambda: time.monotonic() > stop_at)
+            r.toggle()
+            assert r.take and Path(r.take).exists()
+            take_ms = probe(r.take)['duration_ms']
+            assert take_ms > 500, take_ms
+            save_as.append('voice.mp3')
+            click(r.save)
+            assert abs(probe(saved / 'voice.mp3')['duration_ms'] - take_ms) < 80
+            r.to_editor()
+            assert app.current == 'trim'
+            wait(lambda: app.trim_view.duration)
+            assert abs(app.trim_view.duration - take_ms) < 30
 
             # ---- YouTube (local HTTP stand-in) ----
             app.select_downloader_view()
@@ -275,8 +423,9 @@ def main():
             app.dl_view.refresh_runtime_banner()
             assert app.dl_view.banner.winfo_manager() == ''
             assert not errors, errors
-            print('All five views, waveform editing, preview, Save As, cancel, downloads, '
-                  'setup check and error recovery passed.')
+            print('All eight screens passed: waveform editing, undo and shortcuts, effects, find '
+                  'silence, split/export, merge reorder and crossfade, batch, tags and cover, '
+                  'recording, downloads, setup check and error recovery.')
     finally:
         server.shutdown()
         server.server_close()

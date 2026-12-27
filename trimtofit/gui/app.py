@@ -17,11 +17,16 @@ ctk.set_appearance_mode("Dark")
 ctk.set_default_color_theme("blue")
 
 ACCENT = "#3B8ED0"
+from trimtofit.gui.views_extra import BatchView, RecordView, TagsView  # noqa: E402
+
 NAV = [  # key, label, view class
     ("trim", "Trim", TrimView),
     ("speed", "Speed", SpeedView),
     ("convert", "Convert", FormatView),
     ("merge", "Merge", MergerView),
+    ("batch", "Batch", BatchView),
+    ("tags", "Tags & cover", TagsView),
+    ("record", "Record", RecordView),
     ("youtube", "YouTube", DownloaderView),
 ]
 
@@ -44,6 +49,7 @@ class AudioTrimmerApp(ctk.CTk):
         self.create_sidebar()
         self.create_content_area()
         self.protocol("WM_DELETE_WINDOW", self.on_close)
+        self.bind_all("<Key>", self.on_key, add="+")
 
         # Select first view by default
         self.show("trim")
@@ -141,12 +147,26 @@ class AudioTrimmerApp(ctk.CTk):
         self.views = {key: cls(self.content_frame, self.processor, fg_color="transparent")
                       for key, _, cls in NAV}
         self.trim_view = self.views["trim"]
+        self.views["record"].open_in_editor = self.open_in_editor
+        self.batch_view = self.views["batch"]
+        self.tags_view = self.views["tags"]
+        self.record_view = self.views["record"]
         self.speed_view = self.views["speed"]
         self.format_view = self.views["convert"]
         self.merger_view = self.views["merge"]
         self.dl_view = self.views["youtube"]
 
+    def open_in_editor(self, path):
+        self.show("trim")
+        self.trim_view.set_file(path)
+
+    def on_key(self, event):
+        if self.current == "trim" and self.trim_view.handle_key(event):
+            return "break"
+        return None
+
     def show(self, key):
+        self.current = key
         for name, view in self.views.items():
             if name != key:
                 view.grid_forget()
@@ -174,4 +194,5 @@ class AudioTrimmerApp(ctk.CTk):
 
     def on_close(self):
         self.trim_view.stop_all()
+        self.record_view.stop_all()
         self.destroy()

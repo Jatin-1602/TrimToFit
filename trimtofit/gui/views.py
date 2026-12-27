@@ -11,6 +11,7 @@ import customtkinter as ctk
 from trimtofit.core.audio_processor import AudioProcessor, Cancelled, FORMATS, probe
 from trimtofit.core.player import Player
 from trimtofit.core.youtube import canonical_url
+from trimtofit.gui.effects_panel import EffectsPanel, FindSilenceDialog
 from trimtofit.gui.icons import icon
 from trimtofit.gui.waveform import WaveformView
 from trimtofit.gui.widgets import OutputOptions, TimeField, audio_ext  # noqa: F401 (audio_ext re-exported)
@@ -281,7 +282,9 @@ class TrimView(BaseView):
         self.player_errors = []
         self.player = Player(on_finish=lambda err: err and self.player_errors.append(err))
         self.preview_player = Player(on_finish=lambda err: err and self.player_errors.append(err))
-        self.grid_rowconfigure(4, weight=1)
+        self.history, self.history_pos = [[]], 0   # undo snapshots of the selections
+        self.mark_in = None                         # pending "I" point without a selection
+        self.grid_rowconfigure(3, weight=1)
         self.setup_ui()
 
     # ----- layout -----
@@ -308,23 +311,49 @@ class TrimView(BaseView):
                      text_color="gray", font=("Roboto", 11)).pack(side="right", padx=12)
         self.waveform = WaveformView(panel, self.ranges, on_change=self.ranges_changed,
                                      on_seek=self.seek, on_select=self.select_range,
-                                     on_toggle_play=self.toggle_play)
+                                     on_toggle_play=self.toggle_play, on_commit=self.record)
         self.waveform.grid(row=1, column=0, padx=10, pady=(0, 10), sticky="ew")
 
-        # Range list
-        head = ctk.CTkFrame(self, fg_color="transparent")
-        head.grid(row=3, column=0, padx=20, pady=(6, 2), sticky="ew")
-        ctk.CTkLabel(head, text="Time selections", font=("Roboto", 14, "bold")).pack(side="left")
-        self.add_btn = ctk.CTkButton(head, text="Add Range", width=120, command=self.add_range,
+        # Selections and Effects tabs
+        self.tabs = ctk.CTkTabview(self, height=230)
+        self.tabs.grid(row=3, column=0, padx=20, pady=(0, 2), sticky="nsew")
+        sel_tab = self.tabs.add("Selections")
+        fx_tab = self.tabs.add("Effects")
+        sel_tab.grid_columnconfigure(0, weight=1)
+        sel_tab.grid_rowconfigure(1, weight=1)
+
+        tools = ctk.CTkFrame(sel_tab, fg_color="transparent")
+        tools.grid(row=0, column=0, sticky="ew", pady=(0, 4))
+        self.add_btn = ctk.CTkButton(tools, text="Add Range", width=112, command=self.add_range,
                                      image=icon("plus", light="#ffffff", dark="#ffffff", size=14),
                                      fg_color="#2f7d32", hover_color="#25632a")
-        self.add_btn.pack(side="right")
-        self.scroll_frame = ctk.CTkScrollableFrame(self, height=110)
-        self.scroll_frame.grid(row=4, column=0, padx=20, pady=4, sticky="nsew")
+        self.add_btn.pack(side="left")
+        small = dict(width=112, fg_color=("gray75", "gray30"), hover_color=("gray65", "gray36"),
+                     text_color=("gray10", "gray90"))
+        self.silence_btn = ctk.CTkButton(tools, text="Find silence", command=self.find_silence, **small)
+        self.silence_btn.pack(side="left", padx=(8, 0))
+        self.split_btn = ctk.CTkButton(tools, text="Split evenly", command=self.split_evenly, **small)
+        self.split_btn.pack(side="left", padx=(8, 0))
+        self.export_btn = ctk.CTkButton(tools, text="Export parts...", command=self.export_parts,
+                                        **small)
+        self.export_btn.pack(side="left", padx=(8, 0))
+        self.clear_btn = ctk.CTkButton(tools, text="Clear all", command=self.clear_ranges, **small)
+        self.clear_btn.pack(side="left", padx=(8, 0))
+        self.redo_btn = ctk.CTkButton(tools, text="Redo", width=64, command=self.redo,
+                                      **{k: v for k, v in small.items() if k != "width"})
+        self.redo_btn.pack(side="right")
+        self.undo_btn = ctk.CTkButton(tools, text="Undo", width=64, command=self.undo,
+                                      **{k: v for k, v in small.items() if k != "width"})
+        self.undo_btn.pack(side="right", padx=(0, 6))
+        self.scroll_frame = ctk.CTkScrollableFrame(sel_tab, height=90)
+        self.scroll_frame.grid(row=1, column=0, sticky="nsew")
         self.scroll_frame.grid_columnconfigure(0, weight=1)
         self.empty_label = ctk.CTkLabel(
-            self.scroll_frame, text="No selections yet. Drag across the waveform or click Add Range.",
+            self.scroll_frame, text="No selections yet. Drag across the waveform, click Add Range "
+                                    "or Find silence. Without selections, effects apply to the whole file.",
             text_color="gray")
+        self.effects = EffectsPanel(fx_tab, on_change=self.effects_changed)
+        self.effects.pack(fill="both", expand=True)
 
         # Mode and output options
         opts = ctk.CTkFrame(self, fg_color="transparent")
@@ -344,14 +373,243 @@ class TrimView(BaseView):
         self.build_footer(6, [("preview_btn", "Preview Result", self.on_preview, False),
                               ("save_btn", "Save As...", self.on_save, True)])
         self.refresh_rows()
+        self.update_history_buttons()
 
     def lock_widgets(self):
-        return [self.select_btn, self.add_btn, self.remove_radio, self.keep_radio, self.options,
-                self.preview_btn, self.save_btn, *self.rows]
+        return [self.select_btn, self.add_btn, self.silence_btn, self.split_btn, self.export_btn,
+                self.clear_btn, self.undo_btn, self.redo_btn, self.remove_radio, self.keep_radio,
+                self.options, self.effects, self.preview_btn, self.save_btn, *self.rows]
 
     def set_busy(self, busy):
         super().set_busy(busy)
         self.waveform.set_enabled(not busy)
+        if not busy:
+            self.update_history_buttons()
+
+    # ----- effects -----
+    def effects_changed(self):
+        count = len(self.effects.get().summary())
+        label = f"Effects ({count} on)" if count else "Effects"
+        try:
+            self.tabs._segmented_button._buttons_dict["Effects"].configure(text=label)
+        except (AttributeError, KeyError):
+            pass
+
+    def current_effects(self):
+        fx = self.effects.get()
+        return fx if fx.active() else None
+
+    # ----- undo / redo -----
+    def snapshot(self):
+        return sorted((r[0], r[1]) for r in self.ranges)
+
+    def record(self):
+        """Remember the selections after a finished change (for Undo)."""
+        snap = self.snapshot()
+        if snap != self.history[self.history_pos]:
+            del self.history[self.history_pos + 1:]
+            self.history.append(snap)
+            self.history_pos += 1
+            if len(self.history) > 200:
+                del self.history[0]
+                self.history_pos -= 1
+        self.update_history_buttons()
+
+    def restore(self, snap):
+        self.ranges[:] = [list(r) for r in snap]
+        self.selected_range = None
+        self.waveform.selected = None
+        self.refresh_rows()
+        self.waveform.redraw()
+        self.update_history_buttons()
+
+    def undo(self):
+        if self.history_pos > 0 and not self.busy:
+            self.history_pos -= 1
+            self.restore(self.history[self.history_pos])
+
+    def redo(self):
+        if self.history_pos < len(self.history) - 1 and not self.busy:
+            self.history_pos += 1
+            self.restore(self.history[self.history_pos])
+
+    def update_history_buttons(self):
+        if self.busy:
+            return
+        self.undo_btn.configure(state="normal" if self.history_pos > 0 else "disabled")
+        self.redo_btn.configure(
+            state="normal" if self.history_pos < len(self.history) - 1 else "disabled")
+
+    def reset_history(self):
+        self.history, self.history_pos = [self.snapshot()], 0
+        self.update_history_buttons()
+
+    # ----- selection tools -----
+    def clear_ranges(self):
+        if self.ranges:
+            self.restore([])
+            self.record()
+
+    def find_silence(self):
+        if not self.duration:
+            messagebox.showwarning("Warning", "Please select an audio file first.")
+            return
+
+        def run(threshold, min_ms, pad_ms):
+            source = self.selected_file_path
+            self.start_job(
+                lambda progress, cancel: self.processor.find_silence(source, threshold, min_ms,
+                                                                     pad_ms, cancel=cancel),
+                self.silence_found, running_text="Looking for silence...")
+        FindSilenceDialog(self.winfo_toplevel(), run)
+
+    def silence_found(self, ok, value):
+        if value is None:
+            self.status_label.configure(text="Cancelled", text_color="gray")
+            return
+        if not ok:
+            self.status_label.configure(text="Error", text_color="red")
+            messagebox.showerror("Error", f"Could not look for silence:\n{value}")
+            return
+        self.progress_bar.set(1)
+        if not value:
+            self.status_label.configure(text="No silence found with these settings. "
+                                             "Try a higher level or a shorter length.",
+                                        text_color="gray")
+            return
+        merged = sorted(self.snapshot() + [tuple(r) for r in value])
+        self.restore(merged)
+        self.record()
+        self.mode_var.set("remove")
+        self.mode_changed()
+        total = sum(e - s for s, e in value)
+        self.status_label.configure(
+            text=f"Found {len(value)} silent parts ({format_length(total)}). "
+                 "Save to remove them, or adjust them first.", text_color="green")
+
+    def split_evenly(self):
+        if not self.duration:
+            messagebox.showwarning("Warning", "Please select an audio file first.")
+            return
+        dialog = ctk.CTkInputDialog(text="Split into how many equal parts? (2-100)",
+                                    title="Split evenly")
+        answer = dialog.get_input()
+        if answer is None:
+            return
+        try:
+            parts = int(answer.strip())
+            if not 2 <= parts <= 100:
+                raise ValueError
+        except ValueError:
+            messagebox.showwarning("Split evenly", "Enter a whole number from 2 to 100.")
+            return
+        edges = [round(i * self.duration / parts) for i in range(parts + 1)]
+        self.restore([(edges[i], edges[i + 1]) for i in range(parts)])
+        self.record()
+        self.mode_var.set("keep")
+        self.mode_changed()
+        self.status_label.configure(
+            text=f"Made {parts} parts. Click Export parts to save each one as its own file.",
+            text_color="green")
+
+    def export_parts(self):
+        if not self.selected_file_path:
+            messagebox.showwarning("Warning", "Please select an audio file first.")
+            return
+        if any(row.invalid for row in self.rows) or self.effects.invalid:
+            messagebox.showwarning("Warning", "Fix the values outlined in red first.")
+            return
+        ranges = self.get_ranges_in_ms()
+        if not ranges:
+            messagebox.showwarning("Export parts", "Add selections first. Each one is saved "
+                                                   "as its own file.")
+            return
+        folder = filedialog.askdirectory(title="Choose a folder for the parts",
+                                         initialdir=os.path.dirname(self.selected_file_path))
+        if not folder:
+            return
+        source = self.selected_file_path
+        ext = self.options.get_format(source)
+        bitrate, fx = self.options.get_bitrate(), self.current_effects()
+        stem = Path(source).stem
+        self.start_job(
+            lambda progress, cancel: self.processor.export_parts(
+                source, ranges, folder, stem, ext, progress, effects=fx, cancel=cancel,
+                bitrate=bitrate),
+            self.parts_exported, running_text=f"Exporting {len(ranges)} parts...")
+
+    def parts_exported(self, ok, value):
+        if ok and value:
+            self.progress_bar.set(1)
+            folder = os.path.dirname(value[0])
+            self.status_label.configure(text=f"Saved {len(value)} parts in {folder}",
+                                        text_color="green")
+            messagebox.showinfo("Success", f"Saved {len(value)} files in:\n{folder}")
+        else:
+            super().processing_finished(ok, value)
+
+    # ----- keyboard -----
+    def handle_key(self, event):
+        """Shortcuts while the Trim screen is shown. Returns True when handled."""
+        focus = self.focus_get()
+        typing = focus is not None and focus.winfo_class() in ("Entry", "TEntry", "Text")
+        key, ctrl = event.keysym, bool(event.state & 0x0004)
+        shift = bool(event.state & 0x0001)
+        if ctrl and key.lower() == "z":
+            self.redo() if shift else self.undo()
+            return True
+        if ctrl and key.lower() == "y":
+            self.redo()
+            return True
+        if typing or ctrl or self.busy or not self.duration:
+            return False
+        if key == "space":
+            self.toggle_play()
+        elif key.lower() == "i":
+            self.set_in_point()
+        elif key.lower() == "o":
+            self.set_out_point()
+        elif key in ("Left", "Right"):
+            step = (5000 if shift else 1000) * (-1 if key == "Left" else 1)
+            self.seek_to(self.current_position() + step)
+        elif key == "Home":
+            self.seek_to(0)
+        elif key == "End":
+            self.seek_to(self.duration)
+        elif key == "Delete" and self.selected_range is not None:
+            self.remove_range(self.selected_range)
+        elif key == "Escape":
+            self.select_range(None)
+        else:
+            return False
+        return True
+
+    def seek_to(self, ms):
+        ms = max(0, min(self.duration, round(ms)))
+        self.waveform.set_playhead(ms, follow=True)
+        self.seek(ms)
+
+    def set_in_point(self):
+        pos = self.current_position()
+        if self.selected_range is not None:
+            self.edit_range(self.selected_range, 0, pos)
+        else:
+            self.mark_in = pos
+            self.status_label.configure(text=f"Start marked at {format_time(pos)}. "
+                                             "Press O to finish the selection.", text_color="gray")
+
+    def set_out_point(self):
+        pos = self.current_position()
+        if self.selected_range is not None:
+            self.edit_range(self.selected_range, 1, pos)
+        elif self.mark_in is not None and pos > self.mark_in + 20:
+            rng = [self.mark_in, pos]
+            self.mark_in = None
+            self.ranges.append(rng)
+            self.ranges.sort(key=lambda r: (r[0], r[1]))
+            self.select_range(rng)
+            self.record()
+            self.status_label.configure(text="Selection added.", text_color="gray")
 
     # ----- file and waveform -----
     def set_file(self, filename):
@@ -361,6 +619,8 @@ class TrimView(BaseView):
             self._load_cancel.set()
         self.ranges.clear()
         self.selected_range = None
+        self.mark_in = None
+        self.reset_history()
         self.duration = 0
         self.info_label.configure(text="")
         self.waveform.clear("Loading waveform...")
@@ -426,6 +686,7 @@ class TrimView(BaseView):
         self.ranges.append(rng)
         self.ranges.sort(key=lambda r: (r[0], r[1]))
         self.select_range(rng)
+        self.record()
 
     def remove_range(self, rng):
         if rng in self.ranges:
@@ -435,6 +696,7 @@ class TrimView(BaseView):
             self.waveform.selected = None
         self.refresh_rows()
         self.waveform.redraw()
+        self.record()
 
     def select_range(self, rng):
         self.selected_range = rng
@@ -451,6 +713,7 @@ class TrimView(BaseView):
         self.ranges.sort(key=lambda r: (r[0], r[1]))
         self.waveform.redraw()
         self.refresh_rows()
+        self.record()
 
     def range_to_playhead(self, rng, side):
         self.edit_range(rng, side, self.current_position())
@@ -533,12 +796,15 @@ class TrimView(BaseView):
         if not self.selected_file_path:
             messagebox.showwarning("Warning", "Please select an audio file first.")
             return None
-        if any(row.invalid for row in self.rows):
-            messagebox.showwarning("Warning", "Fix the times outlined in red first.")
+        if any(row.invalid for row in self.rows) or self.effects.invalid:
+            messagebox.showwarning("Warning", "Fix the values outlined in red first.")
             return None
         ranges = self.get_ranges_in_ms()
-        if not ranges:
-            messagebox.showwarning("Warning", "Add at least one time selection first.")
+        if not ranges and self.current_effects() is None:
+            messagebox.showwarning("Warning", "Add a time selection or turn on an effect first.")
+            return None
+        if not ranges and self.mode_var.get() == "keep":
+            messagebox.showwarning("Warning", "'Keep only selections' needs at least one selection.")
             return None
         return ranges
 
@@ -557,9 +823,10 @@ class TrimView(BaseView):
                                                             ignore_cleanup_errors=True)
         source, keep = self.selected_file_path, self.mode_var.get() == "keep"
         output = os.path.join(self._preview_dir.name, "preview.mp3")
+        fx = self.current_effects()
         self.start_job(
             lambda progress, cancel: self.processor.process_audio(
-                source, output, ranges, keep, progress, cancel=cancel, overwrite=True),
+                source, output, ranges, keep, progress, effects=fx, cancel=cancel, overwrite=True),
             lambda ok, value: self.processing_finished(ok, value, True),
             running_text="Rendering preview...")
 
@@ -569,14 +836,16 @@ class TrimView(BaseView):
             return
         source = self.selected_file_path
         ext = self.options.get_format(source)
-        output, overwrite = self.ask_save_path(source, "_trimmed", ext)
+        suffix = "_trimmed" if ranges else "_edited"
+        output, overwrite = self.ask_save_path(source, suffix, ext)
         if not output:
             return
         keep, bitrate = self.mode_var.get() == "keep", self.options.get_bitrate()
+        fx = self.current_effects()
         self.start_job(
             lambda progress, cancel: self.processor.process_audio(
-                source, output, ranges, keep, progress, bitrate=bitrate, cancel=cancel,
-                overwrite=overwrite),
+                source, output, ranges, keep, progress, effects=fx, bitrate=bitrate,
+                cancel=cancel, overwrite=overwrite),
             lambda ok, value: self.processing_finished(ok, value, False),
             running_text="Processing & saving...")
 
@@ -689,18 +958,60 @@ class MergerView(BaseView):
         self.clear_btn = ctk.CTkButton(self.controls_frame, text="Clear List",
                                        command=self.clear_files, fg_color="firebrick")
         self.clear_btn.grid(row=0, column=2, padx=10, pady=10)
-        self.file_list_frame = ctk.CTkScrollableFrame(self, label_text="Selected Files")
+        self.file_list_frame = ctk.CTkScrollableFrame(self, label_text="Files, in playing order")
         self.file_list_frame.grid(row=2, column=0, padx=20, pady=10, sticky="nsew")
+
+        join = ctk.CTkFrame(self, fg_color="transparent")
+        join.grid(row=3, column=0, padx=20, pady=(2, 2))
+        ctk.CTkLabel(join, text="Join").pack(side="left", padx=(0, 6))
+        self.join_combo = ctk.CTkComboBox(join, values=["Back to back", "Silent gap", "Crossfade"],
+                                          state="readonly", width=150,
+                                          command=lambda _: self.join_changed())
+        self.join_combo.set("Back to back")
+        self.join_combo.pack(side="left")
+        self.join_seconds = ctk.CTkEntry(join, width=60, justify="center")
+        self.join_seconds.insert(0, "1")
+        self.join_unit = ctk.CTkLabel(join, text="seconds")
         self.options = OutputOptions(self, AUDIO_FORMATS, allow_same=False, default="mp3")
-        self.options.grid(row=3, column=0, padx=20, pady=6)
-        self.build_footer(4, [("merge_btn", "Merge & Save As...", self.on_process, True)])
+        self.options.grid(row=4, column=0, padx=20, pady=6)
+        self.build_footer(5, [("merge_btn", "Merge & Save As...", self.on_process, True)])
+
+    def join_changed(self):
+        if self.join_combo.get() == "Back to back":
+            self.join_seconds.pack_forget()
+            self.join_unit.pack_forget()
+        else:
+            self.join_seconds.pack(side="left", padx=(10, 4))
+            self.join_unit.pack(side="left")
+
+    def join_options(self):
+        """{'gap_ms': ..} or {'crossfade_ms': ..}; raises ValueError for a bad number."""
+        mode = self.join_combo.get()
+        if mode == "Back to back":
+            return {}
+        try:
+            seconds = float(self.join_seconds.get().strip().replace(",", "."))
+            if not 0 < seconds <= 30:
+                raise ValueError
+        except ValueError:
+            raise ValueError("Enter the gap or crossfade length in seconds (0.1 to 30).")
+        key = "gap_ms" if mode == "Silent gap" else "crossfade_ms"
+        return {key: round(seconds * 1000)}
 
     def lock_widgets(self):
-        return [self.add_btn, self.clear_btn, self.options, self.merge_btn]
+        return [self.add_btn, self.clear_btn, self.options, self.merge_btn, self.join_seconds]
 
     def set_busy(self, busy):
         super().set_busy(busy)
+        self.join_combo.configure(state="disabled" if busy else "readonly")
         self.update_file_list_display()
+
+    def move_file(self, index, step):
+        target = index + step
+        if 0 <= index < len(self.selected_files) and 0 <= target < len(self.selected_files):
+            files = self.selected_files
+            files[index], files[target] = files[target], files[index]
+            self.update_file_list_display()
 
     def add_files(self):
         filenames = filedialog.askopenfilenames(filetypes=MEDIA_TYPES)
@@ -729,13 +1040,26 @@ class MergerView(BaseView):
             row_frame.pack(fill="x", pady=2)
             ctk.CTkLabel(row_frame, text=f"{idx + 1}. {os.path.basename(file_path)}",
                          anchor="w").pack(side="left", padx=5, expand=True, fill="x")
+            state = "disabled" if self.busy else "normal"
             icon_button(row_frame, "close", lambda i=idx: self.remove_file(i), size=14,
                         fg_color="transparent", hover_color=("#f2c4c4", "#5a2626"),
-                        state="disabled" if self.busy else "normal").pack(side="right", padx=5)
+                        state=state).pack(side="right", padx=5)
+            last = len(self.selected_files) - 1
+            icon_button(row_frame, "down", lambda i=idx: self.move_file(i, 1), size=14,
+                        state="disabled" if self.busy or idx == last else "normal"
+                        ).pack(side="right", padx=2)
+            icon_button(row_frame, "up", lambda i=idx: self.move_file(i, -1), size=14,
+                        state="disabled" if self.busy or idx == 0 else "normal"
+                        ).pack(side="right", padx=2)
 
     def on_process(self):
         if len(self.selected_files) < 2:
             messagebox.showwarning("Warning", "Please select at least 2 audio files to merge.")
+            return
+        try:
+            join = self.join_options()
+        except ValueError as exc:
+            messagebox.showwarning("Merge", str(exc))
             return
         sources = self.selected_files.copy()
         ext = self.options.get_format()
@@ -745,7 +1069,8 @@ class MergerView(BaseView):
             return
         bitrate = self.options.get_bitrate()
         self.start_job(lambda progress, cancel: self.processor.merge_audio_files(
-            sources, output, progress, bitrate=bitrate, cancel=cancel, overwrite=overwrite),
+            sources, output, progress, bitrate=bitrate, cancel=cancel, overwrite=overwrite,
+            **join),
             self.processing_finished, running_text="Merging...")
 
 

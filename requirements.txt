@@ -6,3 +6,4 @@ numpy>=2.0
 sounddevice>=0.5
 pillow>=10.0
 truststore>=0.10
+mutagen>=1.47

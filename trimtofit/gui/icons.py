@@ -105,7 +105,48 @@ def _fit(d, s, c):
     d.line([s * .96, s * .2, s * .96, s * .8], fill=c, width=w)
 
 
-DRAW = {'play': _play, 'pause': _pause, 'stop': _stop, 'to_playhead': _to_playhead,
+def _up(d, s, c):
+    w = _w()
+    d.line([s * .5, s * .84, s * .5, s * .2], fill=c, width=w)
+    d.line([s * .24, s * .44, s * .5, s * .18, s * .76, s * .44], fill=c, width=w, joint='curve')
+
+
+def _down(d, s, c):
+    w = _w()
+    d.line([s * .5, s * .16, s * .5, s * .8], fill=c, width=w)
+    d.line([s * .24, s * .56, s * .5, s * .82, s * .76, s * .56], fill=c, width=w, joint='curve')
+
+
+def _batch(d, s, c):
+    w = _w()
+    for i, y in enumerate((.18, .38, .58)):
+        x = .12 + i * .1
+        d.rounded_rectangle([s * x, s * y, s * (x + .58), s * (y + .26)], radius=s * .05,
+                            outline=c, width=w)
+
+
+def _tags(d, s, c):
+    w = _w()
+    d.line([s * .12, s * .14, s * .5, s * .14, s * .88, s * .52, s * .52, s * .88, s * .12, s * .5,
+            s * .12, s * .14], fill=c, width=w, joint='curve')
+    r = s * .07
+    d.ellipse([s * .3 - r, s * .32 - r, s * .3 + r, s * .32 + r], outline=c, width=w)
+
+
+def _record(d, s, c):
+    w = _w()
+    d.rounded_rectangle([s * .36, s * .08, s * .64, s * .6], radius=s * .14, outline=c, width=w)
+    d.arc([s * .2, s * .3, s * .8, s * .76], 0, 180, fill=c, width=w)
+    d.line([s * .5, s * .76, s * .5, s * .92], fill=c, width=w)
+    d.line([s * .34, s * .92, s * .66, s * .92], fill=c, width=w)
+
+
+def _dot(d, s, c):
+    d.ellipse([s * .2, s * .2, s * .8, s * .8], fill=c)
+
+
+DRAW = {'up': _up, 'down': _down, 'batch': _batch, 'tags': _tags, 'record': _record, 'dot': _dot,
+'play': _play, 'pause': _pause, 'stop': _stop, 'to_playhead': _to_playhead,
         'close': _close, 'plus': _plus, 'minus': _minus, 'fit': _fit,
         'trim': _scissors, 'speed': _speed, 'convert': _convert, 'merge': _merge,
         'youtube': _download}

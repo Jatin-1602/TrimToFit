@@ -28,6 +28,15 @@ def self_test(report=None):
             lines.append(f"edit: 2 s tone -> {length} ms mp3")
             if abs(length - 1000) > 120:
                 raise RuntimeError("unexpected output length")
+            from trimtofit.core.effects import Effects
+            fx = Effects(normalize=-16., noise=1, pitch=3, fade_in=200, eq="voice")
+            styled = AudioProcessor().process_audio(tone, Path(tmp) / "fx.mp3", [], effects=fx)
+            lines.append(f"effects: {probe(styled)['duration_ms']} ms")
+            from trimtofit.core.tags import read_tags, write_tags
+            write_tags(styled, {"title": "Self-test"})
+            if read_tags(styled)["title"] != "Self-test":
+                raise RuntimeError("tags were not saved")
+            lines.append("tags: ok")
         import sounddevice  # noqa: F401  (bundled audio library loads)
         import numpy  # noqa: F401
         lines.append("libraries: ok")
