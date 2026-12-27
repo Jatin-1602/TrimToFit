@@ -251,11 +251,14 @@ final class WaveformView extends View {
                 // edges of the selected range first, then any range edge
                 long[] hit = null;
                 int side = 0;
-                float best = ui.dp(22);
+                float best = Float.MAX_VALUE;
                 for (long[] r : ranges) {
+                    // Edges are easy to grab, but on narrow selections leave the middle free
+                    // for moving and long-press (an edge zone covers at most a third).
+                    float zone = Math.min(ui.dp(22), Math.abs(msToX(r[1]) - msToX(r[0])) / 3f);
                     for (int s = 0; s < 2; s++) {
                         float d = Math.abs(msToX(r[s]) - x);
-                        if (d < best || (d <= best && r == selected)) { best = d; hit = r; side = s; }
+                        if (d <= zone && (d < best || (d <= best && r == selected))) { best = d; hit = r; side = s; }
                     }
                 }
                 if (hit != null) {
