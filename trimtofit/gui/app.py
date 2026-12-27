@@ -1,9 +1,12 @@
+import tkinter as tk
 import customtkinter as ctk
 from tkinter import messagebox
 
 from trimtofit import __version__
 from trimtofit.core.audio_processor import AudioProcessor
+from trimtofit.gui.help import HelpWindow, Tour, tip
 from trimtofit.gui.icons import icon
+from trimtofit.utils import settings
 from trimtofit.gui.views import (
     TrimView,
     SpeedView,
@@ -51,9 +54,105 @@ class AudioTrimmerApp(ctk.CTk):
         self.protocol("WM_DELETE_WINDOW", self.on_close)
         self.bind_all("<Key>", self.on_key, add="+")
 
+        self.attach_tips()
+        self.help_window = None
+        self.tour = None
+
         # Select first view by default
         self.show("trim")
         self.after(300, self.run_setup_check)
+        if not settings.get("tour_done"):
+            self.after(1200, self.start_tour_when_ready)
+
+    # ----- help -----
+    TIP_PATHS = [
+        ("trim_view.play_btn", "play"), ("trim_view.add_btn", "add_range"),
+        ("trim_view.silence_btn", "find_silence"), ("trim_view.split_btn", "split_evenly"),
+        ("trim_view.export_btn", "export_parts"), ("trim_view.clear_btn", "clear_all"),
+        ("trim_view.undo_btn", "undo"), ("trim_view.redo_btn", "redo"),
+        ("trim_view.remove_radio", "mode_remove"), ("trim_view.keep_radio", "mode_keep"),
+        ("trim_view.preview_btn", "preview"), ("trim_view.save_btn", "save"),
+        ("trim_view.zoom_in_btn", "zoom_in"), ("trim_view.zoom_out_btn", "zoom_out"),
+        ("trim_view.zoom_fit_btn", "zoom_fit"),
+        ("speed_view.slider", "speed.slider"), ("speed_view.process_btn", "speed.process"),
+        ("format_view.process_btn", "convert.process"),
+        ("merger_view.add_btn", "merge.add"), ("merger_view.clear_btn", "merge.clear"),
+        ("merger_view.join_combo", "merge.join"), ("merger_view.join_seconds", "merge.seconds"),
+        ("merger_view.merge_btn", "merge.run"),
+        ("batch_view.add_btn", "batch.add"), ("batch_view.clear_btn", "batch.clear"),
+        ("batch_view.folder_btn", "batch.folder"), ("batch_view.suffix", "batch.suffix"),
+        ("batch_view.run_btn", "batch.run"),
+        ("tags_view.change_cover_btn", "tags.change_cover"),
+        ("tags_view.remove_cover_btn", "tags.remove_cover"), ("tags_view.save_btn", "tags.save"),
+        ("record_view.device_combo", "record.device"), ("record_view.refresh_btn", "record.refresh"),
+        ("record_view.stereo", "record.stereo"), ("record_view.rec_btn", "record.button"),
+        ("record_view.editor_btn", "record.editor"), ("record_view.discard_btn", "record.discard"),
+        ("record_view.save_btn", "record.save"),
+        ("dl_view.url_entry", "youtube.url"), ("dl_view.download_btn", "youtube.download"),
+    ]
+
+    def attach_tips(self):
+        for path, key in self.TIP_PATHS:
+            obj = self
+            for part in path.split("."):
+                obj = getattr(obj, part, None)
+            if obj is not None:
+                tip(obj, key)
+        for view in self.views.values():
+            options = getattr(view, "options", None)
+            if options is not None:
+                tip(options.format_combo, "format")
+                tip(options.quality_combo, "quality")
+        for key, btn in self.nav_buttons.items():
+            tip(btn, "nav." + key)
+
+    def open_help(self, topic="Getting started"):
+        if self.help_window is None or not self.help_window.winfo_exists():
+            self.help_window = HelpWindow(self)
+        self.help_window.show(topic)
+        return self.help_window
+
+    def show_help_menu(self):
+        menu = tk.Menu(self, tearoff=0)
+        menu.add_command(label="Quick tour", command=self.start_tour)
+        menu.add_command(label="Help for this screen          F1",
+                         command=lambda: self.open_help(self.current))
+        menu.add_command(label="Getting started", command=lambda: self.open_help("Getting started"))
+        menu.add_command(label="Effects explained", command=lambda: self.open_help("Effects explained"))
+        menu.add_command(label="Keyboard shortcuts", command=lambda: self.open_help("Keyboard shortcuts"))
+        menu.add_command(label="Troubleshooting", command=lambda: self.open_help("Troubleshooting"))
+        menu.add_separator()
+        menu.add_command(label="Check and repair tools", command=self.check_tools)
+        menu.add_separator()
+        menu.add_command(label="About TrimToFit", command=lambda: self.open_help("About"))
+        x = self.help_btn.winfo_rootx()
+        y = self.help_btn.winfo_rooty()
+        try:
+            menu.tk_popup(x, y - 10 - 26 * 9)
+        finally:
+            menu.grab_release()
+
+    def check_tools(self):
+        def done(ok):
+            from trimtofit.utils import deps
+            status = deps.check()
+            if all(v == "ok" for v in status.values()):
+                messagebox.showinfo("Check tools", "Everything is installed and working.")
+        self.run_setup_check(list(__import__("trimtofit.utils.deps", fromlist=["TOOLS"]).TOOLS),
+                             on_done=done)
+
+    def start_tour_when_ready(self):
+        from trimtofit.gui.setup_dialog import SetupDialog
+        if any(isinstance(w, SetupDialog) and w.winfo_exists() for w in self.winfo_children()):
+            self.after(1000, self.start_tour_when_ready)   # finish setup first
+            return
+        self.start_tour()
+
+    def start_tour(self):
+        if self.tour is not None and self.tour.active:
+            return
+        self.tour = Tour(self)
+        self.tour.start()
 
     def set_window_icon(self):
         for folder in (app_root(), app_root() / "_internal", app_root() / "packaging"):
@@ -131,6 +230,13 @@ class AudioTrimmerApp(ctk.CTk):
             btn.grid(row=row, column=1, padx=(6, 14), pady=3, sticky="ew")
             self.nav_buttons[key], self.nav_bars[key] = btn, bar
 
+        self.help_btn = ctk.CTkButton(
+            self.sidebar_frame, text="Help", image=icon("help"), compound="left", anchor="w",
+            height=40, corner_radius=8, font=("Roboto", 14), fg_color="transparent",
+            text_color=("gray10", "gray90"), hover_color=("gray75", "gray25"),
+            command=self.show_help_menu)
+        self.help_btn.grid(row=len(NAV) + 2, column=1, padx=(6, 14), pady=(3, 16), sticky="ew")
+
         # Older names, kept so existing code and tests keep working
         self.trim_btn = self.nav_buttons["trim"]
         self.speed_btn = self.nav_buttons["speed"]
@@ -161,6 +267,11 @@ class AudioTrimmerApp(ctk.CTk):
         self.trim_view.set_file(path)
 
     def on_key(self, event):
+        if event.keysym == "F1":
+            self.open_help(self.current)
+            return "break"
+        if self.tour is not None and self.tour.active:
+            return None
         if self.current == "trim" and self.trim_view.handle_key(event):
             return "break"
         return None

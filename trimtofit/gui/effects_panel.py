@@ -113,6 +113,15 @@ class EffectsPanel(ctk.CTkFrame):
                                        hover_color="gray30", command=self.reset)
         self.reset_btn.pack(side="right")
         self._update_summary()
+        from trimtofit.gui.help import tip
+        for widget, key in ((self.gain.slider, "fx.gain"), (self.pitch.slider, "fx.pitch"),
+                            (self.tempo.slider, "fx.tempo"), (self.fade_in, "fx.fade_in"),
+                            (self.fade_out, "fx.fade_out"), (self.smooth, "fx.smooth"),
+                            (self.normalize, "fx.normalize"), (self.noise, "fx.noise"),
+                            (self.eq, "fx.eq"), (self.channels, "fx.channels"),
+                            (self.rate, "fx.rate"), (self.echo, "fx.echo"),
+                            (self.reverse, "fx.reverse"), (self.reset_btn, "fx.reset")):
+            tip(widget, key)
 
     # ----- values -----
     def _seconds(self, entry):

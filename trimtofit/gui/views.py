@@ -12,6 +12,8 @@ from trimtofit.core.audio_processor import AudioProcessor, Cancelled, FORMATS, p
 from trimtofit.core.player import Player
 from trimtofit.core.youtube import canonical_url
 from trimtofit.gui.effects_panel import EffectsPanel, FindSilenceDialog
+from trimtofit.gui.help import tip
+from trimtofit.gui import help_text
 from trimtofit.gui.icons import icon
 from trimtofit.gui.waveform import WaveformView
 from trimtofit.gui.widgets import OutputOptions, TimeField, audio_ext  # noqa: F401 (audio_ext re-exported)
@@ -87,6 +89,7 @@ class BaseView(ctk.CTkFrame):
     """Shared screen parts: file picking, Save As, background jobs with Cancel."""
 
     title = ""
+    help_key = None   # key in help_text.SCREENS
 
     def __init__(self, master, processor: AudioProcessor, **kwargs):
         super().__init__(master, **kwargs)
@@ -98,15 +101,27 @@ class BaseView(ctk.CTkFrame):
 
     # ----- building blocks -----
     def build_header(self, row):
-        ctk.CTkLabel(self, text=self.title, font=("Roboto", 24, "bold")).grid(
-            row=row, column=0, padx=20, pady=(18, 8))
+        head = ctk.CTkFrame(self, fg_color="transparent")
+        head.grid(row=row, column=0, padx=20, pady=(12, 4))
+        line = ctk.CTkFrame(head, fg_color="transparent")
+        line.pack()
+        ctk.CTkLabel(line, text=self.title, font=("Roboto", 24, "bold")).pack(side="left")
+        if self.help_key:
+            self.info_btn = ctk.CTkButton(
+                line, text="", image=icon("info", size=18), width=28, height=28,
+                fg_color="transparent", hover_color=("gray80", "gray25"),
+                command=lambda: self.winfo_toplevel().open_help(self.help_key))
+            self.info_btn.pack(side="left", padx=(8, 0))
+            tip(self.info_btn, "info")
+            ctk.CTkLabel(head, text=help_text.SCREENS[self.help_key]["summary"],
+                         text_color="gray").pack()
 
     def build_file_picker(self, row, command=None):
         self.file_frame = ctk.CTkFrame(self)
         self.file_frame.grid(row=row, column=0, padx=20, pady=8, sticky="ew")
         self.file_frame.grid_columnconfigure(1, weight=1)
-        self.select_btn = ctk.CTkButton(self.file_frame, text="Select Audio / Video",
-                                        command=command or self.select_file)
+        self.select_btn = tip(ctk.CTkButton(self.file_frame, text="Select Audio / Video",
+                                            command=command or self.select_file), "select_file")
         self.select_btn.grid(row=0, column=0, padx=10, pady=10)
         self.file_label = ctk.CTkLabel(self.file_frame, text="No file selected", text_color="gray",
                                        anchor="w")
@@ -124,9 +139,9 @@ class BaseView(ctk.CTkFrame):
                                 font=("Roboto", 14, "bold" if bold else "normal"))
             btn.grid(row=0, column=col, padx=10, pady=10, sticky="ew")
             setattr(self, attr, btn)
-        self.cancel_btn = ctk.CTkButton(self.action_frame, text="Cancel", width=110, height=40,
-                                        fg_color="#8b2f2f", hover_color="#6e2424",
-                                        command=self.cancel_job)
+        self.cancel_btn = tip(ctk.CTkButton(self.action_frame, text="Cancel", width=110, height=40,
+                                            fg_color="#8b2f2f", hover_color="#6e2424",
+                                            command=self.cancel_job), "cancel")
         self._cancel_col = len(buttons)
         self.progress_bar = ctk.CTkProgressBar(self)
         self.progress_bar.grid(row=row + 1, column=0, padx=20, pady=(6, 2), sticky="ew")
@@ -248,6 +263,10 @@ class RangeRow(ctk.CTkFrame):
         self.remove.grid(row=0, column=8, padx=(2, 6))
         for widget in (self, self.number, self.length):
             widget.bind("<Button-1>", lambda e: view.select_range(rng))
+        for widget, key in ((self.start, "time_field"), (self.end, "time_field"),
+                            (self.start_pin, "to_playhead"), (self.end_pin, "to_playhead"),
+                            (self.play_btn, "play_range"), (self.remove, "remove_range")):
+            tip(widget, key)
 
     def refresh(self, index, hours, selected):
         self.number.configure(text=f"#{index + 1}")
@@ -270,6 +289,7 @@ class RangeRow(ctk.CTkFrame):
 
 class TrimView(BaseView):
     title = "Trim Audio"
+    help_key = "trim"
 
     def __init__(self, master, processor: AudioProcessor, **kwargs):
         super().__init__(master, processor, **kwargs)
@@ -303,9 +323,12 @@ class TrimView(BaseView):
         self.play_btn.pack(side="left")
         self.time_label = ctk.CTkLabel(bar, text="0:00.000 / 0:00.000", font=("Consolas", 14))
         self.time_label.pack(side="left", padx=14)
-        icon_button(bar, "fit", self.zoom_fit, size=14).pack(side="right", padx=(4, 0))
-        icon_button(bar, "plus", lambda: self.waveform.zoom(.5), size=14).pack(side="right", padx=4)
-        icon_button(bar, "minus", lambda: self.waveform.zoom(2), size=14).pack(side="right", padx=4)
+        self.zoom_fit_btn = icon_button(bar, "fit", self.zoom_fit, size=14)
+        self.zoom_fit_btn.pack(side="right", padx=(4, 0))
+        self.zoom_in_btn = icon_button(bar, "plus", lambda: self.waveform.zoom(.5), size=14)
+        self.zoom_in_btn.pack(side="right", padx=4)
+        self.zoom_out_btn = icon_button(bar, "minus", lambda: self.waveform.zoom(2), size=14)
+        self.zoom_out_btn.pack(side="right", padx=4)
         ctk.CTkLabel(bar, text="Drag to select · drag edges to adjust · right-click deletes · "
                                "Ctrl+wheel zooms · Space plays",
                      text_color="gray", font=("Roboto", 11)).pack(side="right", padx=12)
@@ -864,6 +887,7 @@ class TrimView(BaseView):
 
 class SpeedView(BaseView):
     title = "Speed Control"
+    help_key = "speed"
 
     def __init__(self, master, processor: AudioProcessor, **kwargs):
         super().__init__(master, processor, **kwargs)
@@ -908,6 +932,7 @@ class SpeedView(BaseView):
 
 class FormatView(BaseView):
     title = "Convert audio or extract a video soundtrack"
+    help_key = "convert"
 
     def __init__(self, master, processor: AudioProcessor, **kwargs):
         super().__init__(master, processor, **kwargs)
@@ -941,6 +966,7 @@ class FormatView(BaseView):
 
 class MergerView(BaseView):
     title = "Audio Merger"
+    help_key = "merge"
 
     def __init__(self, master, processor: AudioProcessor, **kwargs):
         super().__init__(master, processor, **kwargs)
@@ -1045,12 +1071,12 @@ class MergerView(BaseView):
                         fg_color="transparent", hover_color=("#f2c4c4", "#5a2626"),
                         state=state).pack(side="right", padx=5)
             last = len(self.selected_files) - 1
-            icon_button(row_frame, "down", lambda i=idx: self.move_file(i, 1), size=14,
-                        state="disabled" if self.busy or idx == last else "normal"
-                        ).pack(side="right", padx=2)
-            icon_button(row_frame, "up", lambda i=idx: self.move_file(i, -1), size=14,
-                        state="disabled" if self.busy or idx == 0 else "normal"
-                        ).pack(side="right", padx=2)
+            tip(icon_button(row_frame, "down", lambda i=idx: self.move_file(i, 1), size=14,
+                            state="disabled" if self.busy or idx == last else "normal"),
+                "merge.down").pack(side="right", padx=2)
+            tip(icon_button(row_frame, "up", lambda i=idx: self.move_file(i, -1), size=14,
+                            state="disabled" if self.busy or idx == 0 else "normal"),
+                "merge.up").pack(side="right", padx=2)
 
     def on_process(self):
         if len(self.selected_files) < 2:
@@ -1079,6 +1105,7 @@ VIDEO_CHOICE = "Video + audio (MP4 preferred)"
 
 class DownloaderView(BaseView):
     title = "YouTube download"
+    help_key = "youtube"
 
     def __init__(self, master, processor: AudioProcessor, **kwargs):
         super().__init__(master, processor, **kwargs)

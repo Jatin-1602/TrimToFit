@@ -37,6 +37,15 @@ Every screen has **Format** and **Quality** choices ("Match source" keeps the or
 
 **Trim keyboard shortcuts:** Space to play or pause, I and O to set the start and end of a selection at the playhead, ← and → to move 1 s (Shift for 5 s), Home and End, Delete to remove the selected range, Esc to deselect, Ctrl+Z to undo, Ctrl+Y or Ctrl+Shift+Z to redo.
 
+## Help inside the app
+
+- **First launch:** a short tour points out the main controls. Replay it from **Help → Quick tour**.
+- **Hover** over any button or option for a one-line explanation.
+- **ⓘ** next to each screen's title, or **F1**, opens that screen's guide.
+- **Help** (bottom of the sidebar) has guides for every screen, effects explained, keyboard shortcuts, troubleshooting, **Check and repair tools** and **About** (version and open-source credits).
+
+To edit any help wording, change `trimtofit/gui/help_text.py`.
+
 ## Run from source (developers)
 
 Install 64-bit Python 3.12 with Tcl/Tk, then double-click **Run-Windows.cmd**. It creates `.venv` and installs the dependencies, including FFmpeg, FFprobe and Deno. Run **Update-Windows.cmd** after pulling changes. Or do it by hand:

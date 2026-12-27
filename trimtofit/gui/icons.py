@@ -145,7 +145,24 @@ def _dot(d, s, c):
     d.ellipse([s * .2, s * .2, s * .8, s * .8], fill=c)
 
 
-DRAW = {'up': _up, 'down': _down, 'batch': _batch, 'tags': _tags, 'record': _record, 'dot': _dot,
+def _info(d, s, c):
+    w = _w()
+    d.ellipse([s * .1, s * .1, s * .9, s * .9], outline=c, width=w)
+    d.line([s * .5, s * .44, s * .5, s * .72], fill=c, width=w)
+    r = s * .055
+    d.ellipse([s * .5 - r, s * .28 - r, s * .5 + r, s * .28 + r], fill=c)
+
+
+def _help(d, s, c):
+    w = _w()
+    d.ellipse([s * .1, s * .1, s * .9, s * .9], outline=c, width=w)
+    d.arc([s * .34, s * .24, s * .66, s * .54], 180, 400, fill=c, width=w)
+    d.line([s * .5, s * .54, s * .5, s * .62], fill=c, width=w)
+    r = s * .05
+    d.ellipse([s * .5 - r, s * .74 - r, s * .5 + r, s * .74 + r], fill=c)
+
+
+DRAW = {'info': _info, 'help': _help, 'up': _up, 'down': _down, 'batch': _batch, 'tags': _tags, 'record': _record, 'dot': _dot,
 'play': _play, 'pause': _pause, 'stop': _stop, 'to_playhead': _to_playhead,
         'close': _close, 'plus': _plus, 'minus': _minus, 'fit': _fit,
         'trim': _scissors, 'speed': _speed, 'convert': _convert, 'merge': _merge,

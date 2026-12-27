@@ -37,6 +37,7 @@ def self_test(report=None):
             if read_tags(styled)["title"] != "Self-test":
                 raise RuntimeError("tags were not saved")
             lines.append("tags: ok")
+        import trimtofit.gui.app  # noqa: F401  (every screen, help and tour are bundled)
         import sounddevice  # noqa: F401  (bundled audio library loads)
         import numpy  # noqa: F401
         lines.append("libraries: ok")

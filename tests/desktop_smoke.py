@@ -21,6 +21,11 @@ from trimtofit.utils.system_utils import tool  # noqa: E402
 
 def main():
     MediaTest.setUpClass()
+    # Own settings file, with the first-launch tour already seen (it is tested explicitly below)
+    import json, os
+    settings_file = MediaTest.root / 'settings.json'
+    settings_file.write_text(json.dumps({'tour_done': True}))
+    os.environ['TRIMTOFIT_SETTINGS'] = str(settings_file)
     root = MediaTest.root
     saved = root / 'saved'
     saved.mkdir()
@@ -369,6 +374,55 @@ def main():
             assert len(errors) == 1 and 'No audio track' in errors[0], errors
             assert app.format_view.process_btn.cget('state') == 'normal'
             errors.clear()
+
+            # ---- Help: tips, F1, help window, tour ----
+            from trimtofit.gui.help import HelpWindow, TOPICS
+            from trimtofit.gui import help_text
+            from trimtofit.utils import settings
+
+            def with_tip(w):
+                return sum(hasattr(c, '_trimtofit_tip') for c in [w]) + sum(
+                    with_tip(c) for c in w.winfo_children())
+            assert with_tip(app) >= 100, with_tip(app)
+            for key in help_text.SCREENS:                  # every screen has a header and info
+                view = app.views[key]
+                assert view.help_key == key and hasattr(view, 'info_btn'), key
+            tipper = app.trim_view.silence_btn._trimtofit_tip
+            tipper.show(); app.update()
+            assert tipper._win is not None and 'quiet' in tipper.text
+            tipper.hide(); assert tipper._win is None
+
+            class F1:
+                keysym, state = 'F1', 0
+            app.show('merge')
+            assert app.on_key(F1()) == 'break'
+            hw = app.help_window
+            assert isinstance(hw, HelpWindow) and hw.current == 'Merge'
+            for topic in TOPICS:
+                hw.show(topic)
+                body = hw.text.get('1.0', 'end')
+                assert len(body) > 80, topic
+            assert '1.3' in body or 'TrimToFit' in body          # About
+            app.open_help('trim'); assert hw.current == 'Trim'
+            hw.destroy()
+
+            settings.set('tour_done', False)
+            app.start_tour()
+            tour = app.tour
+            highlighted = 0
+            for i in range(len(help_text.TOUR)):
+                app.update()
+                assert tour.active and tour.index == i
+                screen, path, *_ = help_text.TOUR[i]
+                if path:
+                    assert tour.frame, f'step {i} has no highlight'
+                    highlighted += 1
+                assert app.on_key(Key('space')) is None      # editor keys are off during the tour
+                tour.next()
+            assert not tour.active and highlighted == len(help_text.TOUR) - 1
+            assert settings.get('tour_done') is True
+            app.start_tour(); app.tour.next(); app.tour.back(); assert app.tour.index == 0
+            app.tour.finish()
 
             # ---- Setup check and Repair (downloads replaced by a fake) ----
             from trimtofit.gui.setup_dialog import SetupDialog

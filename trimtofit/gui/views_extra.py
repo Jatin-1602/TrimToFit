@@ -20,6 +20,7 @@ class BatchView(BaseView):
     """Apply the same effects and output format to many files."""
 
     title = "Batch processing"
+    help_key = "batch"
 
     def __init__(self, master, processor, **kwargs):
         super().__init__(master, processor, **kwargs)
@@ -186,6 +187,7 @@ class TagsView(BaseView):
     """Edit title, artist, album... and the cover picture of one file."""
 
     title = "Tags & cover"
+    help_key = "tags"
 
     def __init__(self, master, processor, **kwargs):
         super().__init__(master, processor, **kwargs)
@@ -298,6 +300,7 @@ class RecordView(BaseView):
     """Record from a microphone, then save it or open it in the Trim editor."""
 
     title = "Record"
+    help_key = "record"
 
     def __init__(self, master, processor, open_in_editor=None, **kwargs):
         super().__init__(master, processor, **kwargs)
