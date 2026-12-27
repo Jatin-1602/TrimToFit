@@ -5,13 +5,24 @@ import shutil
 import sys
 
 
+def app_root():
+    """The installed app folder, or the project folder when run from source."""
+    return (Path(sys.executable).parent if getattr(sys, "frozen", False)
+            else Path(__file__).resolve().parents[2])
+
+
+def user_tools_dir():
+    """Per-user tools folder, used when the app folder is not writable."""
+    base = os.environ.get("LOCALAPPDATA") or str(Path.home() / ".local" / "share")
+    return Path(base) / "TrimToFit" / "bin"
+
+
 def find_tool(name):
     if path := os.environ.get("TRIMTOFIT_" + name.upper()):
         return path if Path(path).is_file() else None
-    root = (Path(sys.executable).parent if getattr(sys, "frozen", False)
-            else Path(__file__).resolve().parents[2])
+    root = app_root()
     filename = name + (".exe" if os.name == "nt" else "")
-    for directory in (root, root / "bin"):
+    for directory in (root, root / "bin", user_tools_dir()):
         candidate = directory / filename
         if candidate.is_file():
             return str(candidate)

@@ -11,7 +11,7 @@ import time
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from main import AudioTrimmerApp  # noqa: E402
+from trimtofit.gui.app import AudioTrimmerApp  # noqa: E402
 from test_media import MediaTest, URL  # noqa: E402
 from trimtofit.core.audio_processor import Cancelled, probe  # noqa: E402
 from trimtofit.core.player import Player  # noqa: E402
@@ -220,8 +220,63 @@ def main():
             wait(lambda: errors)
             assert len(errors) == 1 and 'No audio track' in errors[0], errors
             assert app.format_view.process_btn.cget('state') == 'normal'
-            print('All five views, waveform editing, preview, Save As, cancel, downloads '
-                  'and error recovery passed.')
+            errors.clear()
+
+            # ---- Setup check and Repair (downloads replaced by a fake) ----
+            from trimtofit.gui.setup_dialog import SetupDialog
+            from trimtofit.utils import deps
+            installed = []
+
+            def fake_install(name, progress=None, cancel=None, **kw):
+                for i in range(1, 5):
+                    if cancel is not None and cancel.is_set():
+                        raise Cancelled()
+                    progress(i / 4, f'Downloading {name}... {i}/4')
+                    time.sleep(.05)
+                installed.append(name)
+
+            def dialogs():
+                return [w for w in app.winfo_children() if isinstance(w, SetupDialog)]
+
+            state = {'ffmpeg': 'broken', 'deno': 'missing'}
+            with patch.object(deps, 'check', lambda: dict(state)), \
+                    patch.object(deps, 'install', fake_install):
+                app.run_setup_check()
+                wait(lambda: dialogs())
+                dlg = dialogs()[0]
+                assert set(dlg.checks) == {'ffmpeg', 'deno'}
+                assert dlg.checks['ffmpeg'][1].cget('state') == 'disabled'   # required
+                dlg.checks['deno'][0].set(False)                              # optional, untick
+                dlg.install()
+                wait(lambda: not dialogs())
+                assert installed == ['ffmpeg'], installed
+
+                # Optional-only problems do not interrupt startup
+                state.update(ffmpeg='ok')
+                app.run_setup_check()
+                for _ in range(20):
+                    app.update(); time.sleep(.02)
+                assert not dialogs()
+
+                # Cancelling an install keeps the dialog open with "Try again"
+                app.run_setup_check(['deno'])
+                wait(lambda: dialogs())
+                dlg = dialogs()[0]
+                dlg.install()
+                dlg.cancel()
+                wait(lambda: dlg.install_btn.cget('text') == 'Try again')
+                dlg.later()
+                wait(lambda: not dialogs())
+
+            # YouTube banner shows only when no JavaScript runtime exists
+            with patch('trimtofit.utils.system_utils.find_tool', lambda name: None):
+                app.dl_view.refresh_runtime_banner()
+                assert app.dl_view.banner.winfo_manager() == 'grid'
+            app.dl_view.refresh_runtime_banner()
+            assert app.dl_view.banner.winfo_manager() == ''
+            assert not errors, errors
+            print('All five views, waveform editing, preview, Save As, cancel, downloads, '
+                  'setup check and error recovery passed.')
     finally:
         server.shutdown()
         server.server_close()

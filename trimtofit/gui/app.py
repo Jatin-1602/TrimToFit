@@ -1,6 +1,7 @@
 import customtkinter as ctk
 from tkinter import messagebox
 
+from trimtofit import __version__
 from trimtofit.core.audio_processor import AudioProcessor
 from trimtofit.gui.icons import icon
 from trimtofit.gui.views import (
@@ -10,7 +11,7 @@ from trimtofit.gui.views import (
     MergerView,
     DownloaderView,
 )
-from trimtofit.utils.system_utils import check_ffmpeg_availability
+from trimtofit.utils.system_utils import app_root
 
 ctk.set_appearance_mode("Dark")
 ctk.set_default_color_theme("blue")
@@ -29,17 +30,10 @@ class AudioTrimmerApp(ctk.CTk):
     def __init__(self):
         super().__init__()
 
-        self.title("TrimToFit - Audio Suite")
+        self.title(f"TrimToFit {__version__} - Audio Suite")
         self.geometry("1120x800")
         self.minsize(980, 700)
-
-        if not check_ffmpeg_availability():
-            messagebox.showwarning(
-                "Missing media tools",
-                "FFmpeg or FFprobe is missing.\n\n"
-                "All editing tools require both programs.\n"
-                "Install both or place them in the app bin folder.",
-            )
+        self.set_window_icon()
 
         self.processor = AudioProcessor()
 
@@ -53,6 +47,50 @@ class AudioTrimmerApp(ctk.CTk):
 
         # Select first view by default
         self.show("trim")
+        self.after(300, self.run_setup_check)
+
+    def set_window_icon(self):
+        for folder in (app_root(), app_root() / "_internal", app_root() / "packaging"):
+            ico = folder / "trimtofit.ico"
+            if ico.is_file():
+                try:
+                    self.iconbitmap(default=str(ico))
+                except Exception:
+                    pass
+                return
+
+    def run_setup_check(self, names=None, on_done=None):
+        """Check the tools in the background; offer to install what is missing.
+
+        Startup only asks when something required is missing. Optional parts (YouTube support)
+        are offered from the YouTube screen instead.
+        """
+        from trimtofit.gui.setup_dialog import SetupDialog
+        from trimtofit.gui.views import run_in_background
+        from trimtofit.utils import deps
+
+        def checked(kind, status):
+            if kind != "success":
+                return
+            if names is None:
+                if all(status[n] == "ok" for n in deps.TOOLS if deps.TOOLS[n]["required"]):
+                    return
+                wanted = [n for n in deps.TOOLS if status[n] != "ok"]
+            else:
+                wanted = [n for n in names if status[n] != "ok"]
+            if wanted:
+                if any(isinstance(w, SetupDialog) and w.winfo_exists() for w in self.winfo_children()):
+                    return  # one setup dialog at a time
+                SetupDialog(self, wanted, status, on_done=lambda ok: self.after_setup(ok, on_done))
+            elif on_done:
+                on_done(True)
+
+        run_in_background(self, lambda progress, cancel: deps.check(), checked)
+
+    def after_setup(self, ok, on_done=None):
+        self.dl_view.refresh_runtime_banner()
+        if on_done:
+            on_done(ok)
 
     def create_sidebar(self):
         self.sidebar_frame = ctk.CTkFrame(self, width=190, corner_radius=0)

@@ -211,3 +211,7 @@ android/.debug.keystore
 *.apk
 *.idsig
 !TrimToFit.spec
+
+# Packaging
+packaging/.cache/
+bin/

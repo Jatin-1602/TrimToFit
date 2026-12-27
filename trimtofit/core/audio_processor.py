@@ -73,7 +73,7 @@ def probe(path, video=False):
         raise ValueError(f'{path.name} is empty.')
     info = json.loads(execute([
         tool('ffprobe'), '-v', 'error', '-protocol_whitelist', 'file,pipe',
-        '-show_entries', 'stream=index,codec_type,codec_name,duration,sample_rate,channels,bit_rate:stream_disposition=attached_pic:format=duration,bit_rate',
+        '-show_entries', 'stream=index,codec_type,codec_name,duration,sample_rate,channels,bit_rate:stream_disposition=attached_pic:format=duration,bit_rate,format_name',
         '-of', 'json', str(path)], timeout=90))
     streams = info.get('streams', [])
     audio = next((s for s in streams if s.get('codec_type') == 'audio'), None)
@@ -82,7 +82,11 @@ def probe(path, video=False):
     if video and not any(s.get('codec_type') == 'video' and
                          not s.get('disposition', {}).get('attached_pic') for s in streams):
         raise ValueError('Download did not contain a video track.')
-    for duration in (audio.get('duration'), info.get('format', {}).get('duration')):
+    durations = [audio.get('duration'), info.get('format', {}).get('duration')]
+    if info.get('format', {}).get('format_name') == 'aac':
+        # Raw ADTS AAC has no length header and FFprobe only estimates it. Count frames instead.
+        durations.insert(0, _counted_aac_duration(path, audio))
+    for duration in durations:
         try:
             ms = round(float(duration) * 1000)
             if ms > 0:
@@ -92,6 +96,17 @@ def probe(path, video=False):
         except (TypeError, ValueError, OverflowError):
             continue
     raise ValueError(f'Cannot read a positive duration from {path.name}.')
+
+
+def _counted_aac_duration(path, audio):
+    try:
+        out = json.loads(execute([
+            tool('ffprobe'), '-v', 'error', '-select_streams', 'a:0', '-count_packets',
+            '-show_entries', 'stream=nb_read_packets', '-of', 'json', str(path)], timeout=90))
+        packets = int(out['streams'][0]['nb_read_packets'])
+        return packets * 1024 / int(audio['sample_rate'])   # AAC frames hold 1024 samples
+    except (KeyError, IndexError, TypeError, ValueError, RuntimeError):
+        return None
 
 
 def _audio_bitrate(audio, info, streams):

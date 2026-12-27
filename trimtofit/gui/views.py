@@ -774,6 +774,22 @@ class DownloaderView(BaseView):
         self.build_footer(3, [("download_btn", "Download & Save", self.on_download, True)])
         ctk.CTkLabel(self, text="Use a single recorded video you have permission to download.",
                      text_color="gray").grid(row=6, column=0, pady=10)
+        self.banner = ctk.CTkFrame(self, fg_color=("#fbe9d0", "#3a3020"))
+        ctk.CTkLabel(self.banner, text="YouTube downloads need Deno (about 42 MB), "
+                                       "which isn't installed yet.").pack(side="left", padx=14, pady=10)
+        ctk.CTkButton(self.banner, text="Install", width=100,
+                      command=self.install_runtime).pack(side="right", padx=10, pady=8)
+        self.refresh_runtime_banner()
+
+    def refresh_runtime_banner(self):
+        from trimtofit.utils.system_utils import find_tool
+        if any(find_tool(n) for n in ("deno", "node", "qjs")):
+            self.banner.grid_forget()
+        else:
+            self.banner.grid(row=7, column=0, padx=20, pady=6, sticky="ew")
+
+    def install_runtime(self):
+        self.winfo_toplevel().run_setup_check(["deno"])
 
     def lock_widgets(self):
         return [self.download_btn, self.url_entry, self.options]
