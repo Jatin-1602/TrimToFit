@@ -40,4 +40,6 @@ python -m unittest discover -s tests -v
 python tests/desktop_smoke.py
 ```
 
+`tests/test_youtube_live.py` downloads a real YouTube video as MP3 and as video on every run. It is skipped only when youtube.com cannot be reached. Set `TRIMTOFIT_SKIP_LIVE=1` to skip it, or `TRIMTOFIT_LIVE_URL` to test another video. A failure here usually means YouTube changed something: run `Update-Windows.cmd` to update yt-dlp.
+
 If desktop media tools are in custom locations, the app accepts absolute executable paths in TRIMTOFIT_FFMPEG, TRIMTOFIT_FFPROBE, TRIMTOFIT_DENO, TRIMTOFIT_NODE and TRIMTOFIT_QJS. Individual tool overrides take priority over the bin folder and PATH.
