@@ -24,10 +24,10 @@ class AudioTrimmerApp(ctk.CTk):
 
         if not check_ffmpeg_availability():
             messagebox.showwarning(
-                "FFmpeg Not Found",
-                "FFmpeg was not found in your system PATH.\n\n"
-                "Some features (Speed Control, Format Conversion) might not work correctly.\n"
-                "Please install FFmpeg to ensure full functionality.",
+                "Missing media tools",
+                "FFmpeg or FFprobe is missing.\n\n"
+                "All editing tools require both programs.\n"
+                "Install both or place them in the app bin folder.",
             )
 
         self.processor = AudioProcessor()
@@ -98,7 +98,7 @@ class AudioTrimmerApp(ctk.CTk):
 
         self.dl_btn = ctk.CTkButton(
             self.sidebar_frame,
-            text="⬇️ YT Downloader",
+            text="⬇️ YouTube",
             command=self.select_downloader_view,
             fg_color="transparent",
             text_color=("gray10", "gray90"),

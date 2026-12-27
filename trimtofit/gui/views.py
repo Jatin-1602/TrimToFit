@@ -2,6 +2,10 @@ import customtkinter as ctk
 import os
 import threading
 import tempfile
+from queue import SimpleQueue, Empty
+from pathlib import Path
+from trimtofit.core.audio_processor import FORMATS
+from trimtofit.core.youtube import canonical_url
 from tkinter import filedialog, messagebox
 from typing import List, Dict, Any, Optional
 
@@ -24,6 +28,11 @@ def open_utils_safe(path: str):
         print(f"Error opening file: {e}")
 
 
+def audio_ext(path):
+    suffix = Path(path).suffix.lower()
+    return suffix if suffix[1:] in FORMATS else '.mp3'
+
+
 class BaseView(ctk.CTkFrame):
     """
     Base class for application views to share common functionality.
@@ -36,12 +45,39 @@ class BaseView(ctk.CTkFrame):
 
         self.grid_columnconfigure(0, weight=1)
 
+    def start_job(self, operation, finished, progress=None):
+        """All Tk access, including error handling, stays on the event thread."""
+        events = SimpleQueue()
+
+        def worker():
+            try:
+                result = operation(lambda value: events.put(('progress', value)))
+            except Exception as exc:
+                events.put(('error', str(exc)))
+            else:
+                events.put(('success', result))
+
+        def poll():
+            try:
+                while True:
+                    kind, value = events.get_nowait()
+                    if kind != 'progress':
+                        finished(kind == 'success', value)
+                        return
+                    if progress:
+                        progress(value)
+            except Empty:
+                self.after(80, poll)
+
+        threading.Thread(target=worker, daemon=True).start()
+        self.after(80, poll)
+
     def select_file_dialog(self):
         filetypes = (
-            ("Audio files", "*.mp3 *.wav *.ogg *.flac *.m4a"),
+            ("Audio or video", "*.mp3 *.wav *.ogg *.flac *.m4a *.aac *.opus *.mp4 *.webm *.mov *.mkv *.3gp"),
             ("All files", "*.*"),
         )
-        return filedialog.askopenfilename(initialdir="/", filetypes=filetypes)
+        return filedialog.askopenfilename(filetypes=filetypes)
 
     def processing_finished(
         self, success: bool, message_or_path: str, is_preview: bool = False
@@ -72,7 +108,7 @@ class TrimView(BaseView):
         self.file_frame.grid_columnconfigure(1, weight=1)
 
         self.select_btn = ctk.CTkButton(
-            self.file_frame, text="Select Audio File", command=self.select_file
+            self.file_frame, text="Select Audio / Video", command=self.select_file
         )
         self.select_btn.grid(row=0, column=0, padx=10, pady=10)
 
@@ -93,7 +129,7 @@ class TrimView(BaseView):
         )
         self.ranges_header.grid(row=0, column=0, sticky="ew", pady=(0, 5))
         ctk.CTkLabel(
-            self.ranges_header, text="Ranges to Remove:", font=("Roboto", 14, "bold")
+            self.ranges_header, text="Time selections", font=("Roboto", 14, "bold")
         ).pack(side="left")
 
         self.add_btn = ctk.CTkButton(
@@ -214,8 +250,11 @@ class TrimView(BaseView):
         for row in self.range_rows:
             start_ms = row["start"].get_milliseconds()
             end_ms = row["end"].get_milliseconds()
-            if end_ms > 0 and start_ms < end_ms:
-                ranges.append((start_ms, end_ms))
+            if start_ms == end_ms == 0:
+                continue
+            if start_ms >= end_ms:
+                return []
+            ranges.append((start_ms, end_ms))
         return ranges
 
     def on_preview(self):
@@ -245,45 +284,26 @@ class TrimView(BaseView):
 
         keep_selected = self.mode_var.get() == "keep"
 
-        thread = threading.Thread(
-            target=self.run_processing, args=(ranges, is_preview, keep_selected)
+        source = self.selected_file_path
+        base = os.path.splitext(source)[0]
+        if is_preview:
+            if not hasattr(self, '_preview_dir'):
+                self._preview_dir = tempfile.TemporaryDirectory(
+                    prefix='TrimToFit-', ignore_cleanup_errors=True)
+            output = os.path.join(self._preview_dir.name, "preview.mp3")
+        else:
+            output = f"{base}_trimmed{audio_ext(source)}"
+        self.start_job(
+            lambda progress: self.processor.process_audio(source, output, ranges, keep_selected, progress),
+            lambda ok, value: self.processing_finished(ok, value, is_preview),
+            self.progress_bar.set,
         )
-        thread.start()
 
     def set_ui_state(self, state):
         self.preview_btn.configure(state=state)
         self.save_btn.configure(state=state)
         self.select_btn.configure(state=state)
         self.add_btn.configure(state=state)
-
-    def run_processing(self, ranges, is_preview, keep_selected):
-        try:
-            if is_preview:
-                base, ext = os.path.splitext(self.selected_file_path)
-                if not ext:
-                    ext = ".mp3"
-                temp_filename = f"preview_temp{ext}"
-                output_path = os.path.join(tempfile.gettempdir(), temp_filename)
-            else:
-                base, ext = os.path.splitext(self.selected_file_path)
-                output_path = f"{base}_trimmed{ext}"
-
-            final_path = self.processor.process_audio(
-                self.selected_file_path,
-                output_path,
-                ranges,
-                keep_selected_ranges=keep_selected,
-                progress_callback=self.update_progress,
-            )
-            self.after(
-                0, lambda: self.processing_finished(True, final_path, is_preview)
-            )
-
-        except Exception as e:
-            self.after(0, lambda: self.processing_finished(False, str(e), is_preview))
-
-    def update_progress(self, value):
-        self.after(0, lambda: self.progress_bar.set(value))
 
     def processing_finished(self, success, message_or_path, is_preview):
         self.set_ui_state("normal")
@@ -321,7 +341,7 @@ class SpeedView(BaseView):
         self.file_frame.grid_columnconfigure(1, weight=1)
 
         self.select_btn = ctk.CTkButton(
-            self.file_frame, text="Select Audio File", command=self.select_file
+            self.file_frame, text="Select Audio / Video", command=self.select_file
         )
         self.select_btn.grid(row=0, column=0, padx=10, pady=10)
         self.file_label = ctk.CTkLabel(
@@ -381,24 +401,17 @@ class SpeedView(BaseView):
         self.process_btn.configure(state="disabled")
         self.status_label.configure(text="Processing...", text_color="#3B8ED0")
 
-        thread = threading.Thread(target=self.run_processing)
-        thread.start()
-
-    def run_processing(self):
-        try:
-            base, ext = os.path.splitext(self.selected_file_path)
-            output_path = f"{base}_speed_{self.speed_var.get():.2f}x{ext}"
-
-            final_path = self.processor.change_speed(
-                self.selected_file_path, output_path, float(self.speed_var.get())
-            )
-
-            self.after(0, lambda: self.processing_finished(True, final_path))
-        except Exception as e:
-            self.after(0, lambda: self.processing_finished(False, str(e)))
+        source, speed = self.selected_file_path, float(self.speed_var.get())
+        self.select_btn.configure(state="disabled")
+        self.slider.configure(state="disabled")
+        output = f"{os.path.splitext(source)[0]}_speed_{speed:.2f}x{audio_ext(source)}"
+        self.start_job(lambda progress: self.processor.change_speed(source, output, speed, progress),
+                       self.processing_finished)
 
     def processing_finished(self, success, message_or_path, is_preview=False):
         self.process_btn.configure(state="normal")
+        self.select_btn.configure(state="normal")
+        self.slider.configure(state="normal")
         if success:
             self.status_label.configure(
                 text=f"Saved: {message_or_path}", text_color="green"
@@ -417,7 +430,7 @@ class FormatView(BaseView):
 
     def setup_ui(self):
         # Header
-        ctk.CTkLabel(self, text="Format Converter", font=("Roboto", 24, "bold")).grid(
+        ctk.CTkLabel(self, text="Convert audio or extract a video soundtrack", font=("Roboto", 24, "bold")).grid(
             row=0, column=0, padx=20, pady=(20, 10)
         )
 
@@ -427,7 +440,7 @@ class FormatView(BaseView):
         self.file_frame.grid_columnconfigure(1, weight=1)
 
         self.select_btn = ctk.CTkButton(
-            self.file_frame, text="Select Audio File", command=self.select_file
+            self.file_frame, text="Select Audio / Video", command=self.select_file
         )
         self.select_btn.grid(row=0, column=0, padx=10, pady=10)
         self.file_label = ctk.CTkLabel(
@@ -442,7 +455,7 @@ class FormatView(BaseView):
 
         ctk.CTkLabel(self.format_frame, text="Target Format").pack(pady=(10, 0))
         self.format_combo = ctk.CTkComboBox(
-            self.format_frame, values=self.available_formats
+            self.format_frame, values=self.available_formats, state="readonly"
         )
         self.format_combo.set("mp3")
         self.format_combo.pack(pady=10)
@@ -477,25 +490,17 @@ class FormatView(BaseView):
         self.process_btn.configure(state="disabled")
         self.status_label.configure(text="Converting...", text_color="#3B8ED0")
 
-        thread = threading.Thread(target=self.run_processing)
-        thread.start()
-
-    def run_processing(self):
-        try:
-            target_fmt = self.format_combo.get()
-            base, _ = os.path.splitext(self.selected_file_path)
-            output_path = f"{base}_converted.{target_fmt}"
-
-            final_path = self.processor.convert_format(
-                self.selected_file_path, output_path, target_fmt
-            )
-
-            self.after(0, lambda: self.processing_finished(True, final_path))
-        except Exception as e:
-            self.after(0, lambda: self.processing_finished(False, str(e)))
+        source, fmt = self.selected_file_path, self.format_combo.get()
+        self.select_btn.configure(state="disabled")
+        self.format_combo.configure(state="disabled")
+        output = f"{os.path.splitext(source)[0]}_converted.{fmt}"
+        self.start_job(lambda progress: self.processor.convert_format(source, output, fmt, progress),
+                       self.processing_finished)
 
     def processing_finished(self, success, message_or_path, is_preview=False):
         self.process_btn.configure(state="normal")
+        self.select_btn.configure(state="normal")
+        self.format_combo.configure(state="readonly")
         if success:
             self.status_label.configure(
                 text=f"Saved: {message_or_path}", text_color="green"
@@ -560,10 +565,10 @@ class MergerView(BaseView):
 
     def add_files(self):
         filetypes = (
-            ("Audio files", "*.mp3 *.wav *.ogg *.flac *.m4a"),
+            ("Audio or video", "*.mp3 *.wav *.ogg *.flac *.m4a *.aac *.opus *.mp4 *.webm *.mov *.mkv *.3gp"),
             ("All files", "*.*"),
         )
-        filenames = filedialog.askopenfilenames(initialdir="/", filetypes=filetypes)
+        filenames = filedialog.askopenfilenames(filetypes=filetypes)
         if filenames:
             self.selected_files.extend(filenames)
             self.update_file_list_display()
@@ -621,24 +626,10 @@ class MergerView(BaseView):
         self.merge_btn.configure(state="disabled")
         self.status_label.configure(text="Merging...", text_color="#3B8ED0")
 
-        thread = threading.Thread(target=self.run_processing)
-        thread.start()
-
-    def run_processing(self):
-        try:
-            # Determine output filename based on the first file
-            first_file = self.selected_files[0]
-            base_dir = os.path.dirname(first_file)
-            output_name = "merged_output.mp3"
-            output_path = os.path.join(base_dir, output_name)
-
-            final_path = self.processor.merge_audio_files(
-                self.selected_files, output_path
-            )
-
-            self.after(0, lambda: self.processing_finished(True, final_path))
-        except Exception as e:
-            self.after(0, lambda: self.processing_finished(False, str(e)))
+        sources = self.selected_files.copy()
+        output = os.path.join(os.path.dirname(sources[0]), "merged_output.mp3")
+        self.start_job(lambda progress: self.processor.merge_audio_files(sources, output, progress),
+                       self.processing_finished)
 
     def processing_finished(self, success, message_or_path, is_preview=False):
         self.merge_btn.configure(state="normal")
@@ -663,7 +654,7 @@ class DownloaderView(BaseView):
     def setup_ui(self):
         # Header
         self.header_label = ctk.CTkLabel(
-            self, text="YouTube to MP3", font=("Roboto", 24, "bold")
+            self, text="YouTube download", font=("Roboto", 24, "bold")
         )
         self.header_label.grid(row=0, column=0, padx=20, pady=(20, 10), sticky="ew")
 
@@ -681,24 +672,31 @@ class DownloaderView(BaseView):
         )
         self.url_entry.grid(row=0, column=1, padx=10, pady=20, sticky="ew")
 
-        # Action
+        self.choice = ctk.CTkComboBox(self, state="readonly", width=300,
+            values=["MP3", "M4A", "AAC", "WAV", "FLAC", "OGG", "Video + audio (MP4 preferred)"])
+        self.choice.set("MP3")
+        self.choice.grid(row=2, column=0, pady=10)
+        ctk.CTkLabel(self, text="Use a single recorded video you have permission to download.").grid(
+            row=5, column=0, pady=15)
         self.download_btn = ctk.CTkButton(
             self,
-            text="Download & Convert to MP3",
+            text="Download & Save",
             command=self.on_download,
             height=40,
             font=("Roboto", 14, "bold"),
         )
-        self.download_btn.grid(row=2, column=0, padx=20, pady=10, sticky="ew")
+        self.download_btn.grid(row=3, column=0, padx=20, pady=10, sticky="ew")
 
         # Status
         self.status_label = ctk.CTkLabel(self, text="Ready", text_color="gray")
-        self.status_label.grid(row=3, column=0, padx=20, pady=5)
+        self.status_label.grid(row=4, column=0, padx=20, pady=5)
 
     def on_download(self):
         url = self.url_entry.get().strip()
-        if not url:
-            messagebox.showwarning("Warning", "Please enter a valid YouTube URL.")
+        try:
+            url = canonical_url(url)
+        except ValueError as exc:
+            messagebox.showwarning("Check link", str(exc))
             return
 
         # Let user choose output folder
@@ -710,33 +708,22 @@ class DownloaderView(BaseView):
         self.url_entry.configure(state="disabled")
         self.status_label.configure(text="Initializing...", text_color="#3B8ED0")
 
-        thread = threading.Thread(target=self.run_download, args=(url, output_folder))
-        thread.start()
-
-    def run_download(self, url, output_folder):
-        try:
-
-            def update_progress(msg):
-                self.after(0, lambda: self.status_label.configure(text=msg))
-
-            final_path = self.processor.download_audio_from_youtube(
-                url, output_folder, progress_callback=update_progress
-            )
-            self.after(0, lambda: self.download_finished(True, final_path))
-
-        except Exception as e:
-            # Fix: Must pass parameters to self.after to avoid capturing 'e' which is deleted
-            # or convert to string immediately.
-            msg = str(e)
-            self.after(0, self.download_finished, False, msg)
+        mode = self.choice.get().split()[0].lower()
+        self.choice.configure(state="disabled")
+        self.start_job(
+            lambda progress: self.processor.download_youtube(url, output_folder, mode, progress),
+            self.download_finished,
+            lambda msg: self.status_label.configure(text=msg),
+        )
 
     def download_finished(self, success, message_or_path):
         self.download_btn.configure(state="normal")
         self.url_entry.configure(state="normal")
+        self.choice.configure(state="readonly")
 
         if success:
             self.status_label.configure(text="Download Complete!", text_color="green")
-            messagebox.showinfo("Success", f"MP3 saved to:\n{message_or_path}")
+            messagebox.showinfo("Success", f"Saved to:\n{message_or_path}")
         else:
             self.status_label.configure(text="Error", text_color="red")
             messagebox.showerror("Error", f"Download failed:\n{message_or_path}")

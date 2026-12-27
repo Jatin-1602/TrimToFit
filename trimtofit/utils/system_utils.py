@@ -1,29 +1,42 @@
-import sys
-import subprocess
+"""Locate the actual tools, including an unpacked Windows desktop bundle."""
+import os
+from pathlib import Path
 import shutil
+import sys
+
+
+def find_tool(name):
+    if path := os.environ.get("TRIMTOFIT_" + name.upper()):
+        return path if Path(path).is_file() else None
+    root = (Path(sys.executable).parent if getattr(sys, "frozen", False)
+            else Path(__file__).resolve().parents[2])
+    filename = name + (".exe" if os.name == "nt" else "")
+    for directory in (root, root / "bin"):
+        candidate = directory / filename
+        if candidate.is_file():
+            return str(candidate)
+    if name in ("ffmpeg", "ffprobe") and os.name == "nt":
+        try:
+            import ffmpeg
+            binary = getattr(ffmpeg, name.upper() + "_PATH", None)
+            if binary and Path(binary).is_file():
+                return str(binary)
+        except ImportError:
+            pass
+    for directory in (Path(sys.executable).parent, Path(sys.prefix) / "Scripts",
+                      Path(sys.prefix) / "bin"):
+        candidate = directory / filename
+        if candidate.is_file():
+            return str(candidate)
+    return shutil.which(name)
+
+
+def tool(name):
+    path = find_tool(name)
+    if not path:
+        raise RuntimeError(f"Cannot find {name}. Install it or put it in the app's bin folder.")
+    return path
+
 
 def check_ffmpeg_availability():
-    """Returns True if ffmpeg is found in PATH."""
-    return shutil.which("ffmpeg") is not None
-
-def apply_windows_ffmpeg_patch():
-    """
-    Monkey Patch: Suppress FFmpeg Console Window (Windows)
-    This prevents the black cmd window from popping up when running as a GUI/EXE.
-    """
-    if sys.platform == "win32":
-        startupinfo = subprocess.STARTUPINFO()
-        startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
-        startupinfo.wShowWindow = subprocess.SW_HIDE
-
-        _original_popen = subprocess.Popen
-
-        def _silent_popen(*args, **kwargs):
-            if "startupinfo" not in kwargs:
-                kwargs["startupinfo"] = startupinfo
-            # Also ensure creationflags are set just in case (CREATE_NO_WINDOW = 0x08000000)
-            if "creationflags" not in kwargs:
-                kwargs["creationflags"] = 0x08000000
-            return _original_popen(*args, **kwargs)
-
-        subprocess.Popen = _silent_popen
+    return bool(find_tool("ffmpeg") and find_tool("ffprobe"))
