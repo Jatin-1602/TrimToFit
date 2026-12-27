@@ -5,7 +5,7 @@ import tempfile
 import time
 from urllib.parse import urlsplit, parse_qs
 
-from trimtofit.core.audio_processor import AudioProcessor, FORMATS, notify, probe
+from trimtofit.core.audio_processor import AudioProcessor, Cancelled, FORMATS, check_cancel, notify, probe
 from trimtofit.utils.file_utils import clean_title, publish
 from trimtofit.utils.system_utils import find_tool, tool
 
@@ -47,10 +47,11 @@ class DownloadLog:
         pass
 
 
-def options(work, mode, callback):
+def options(work, mode, callback, cancel=None):
     last = 0.
     def progress(event):
         nonlocal last
+        check_cancel(cancel)
         if event['status'] == 'downloading' and time.monotonic() - last > .25:
             last = time.monotonic()
             size = event.get('total_bytes') or event.get('total_bytes_estimate')
@@ -91,7 +92,7 @@ def _single_recording(info, *, incomplete=False):
         return 'Live streams are unsupported. Choose a recorded video.'
 
 
-def download(url, folder, mode='mp3', callback=None):
+def download(url, folder, mode='mp3', callback=None, bitrate=None, cancel=None):
     url = canonical_url(url)
     if mode not in (*FORMATS, 'video'):
         raise ValueError('Choose an audio format or video.')
@@ -105,9 +106,13 @@ def download(url, folder, mode='mp3', callback=None):
     with tempfile.TemporaryDirectory(prefix='.yt-', dir=dest) as tmp:
         work = Path(tmp)
         try:
-            with yt_dlp.YoutubeDL(options(work, mode, callback)) as ydl:
+            with yt_dlp.YoutubeDL(options(work, mode, callback, cancel)) as ydl:
                 info = ydl.extract_info(url, download=True)
+        except Cancelled:
+            raise
         except yt_dlp.utils.DownloadError as exc:
+            if cancel is not None and cancel.is_set():
+                raise Cancelled() from exc
             msg = re.sub(r'\x1b\[[\d;]*m', '', str(exc))
             if 'requested format is not available' in msg.lower():
                 raise RuntimeError('No playable stream was available for this link. Check video '
@@ -116,6 +121,7 @@ def download(url, folder, mode='mp3', callback=None):
                 raise RuntimeError('YouTube refused this request. Check video access and update '
                                    'yt-dlp. You can also convert a local video you own.') from exc
             raise RuntimeError(re.sub(r'https?://\S+', '[URL]', msg)[-650:]) from exc
+        check_cancel(cancel)
         if not info:
             raise RuntimeError('No video was returned. Choose an available recorded video.')
         reason = _single_recording(info)
@@ -133,4 +139,5 @@ def download(url, folder, mode='mp3', callback=None):
             probe(source, video=True)
             return publish(source, dest / (title + source.suffix))
         notify(callback, 'Converting to ' + mode.upper() + '…')
-        return AudioProcessor().convert_format(source, dest / f'{title}.{mode}', mode)
+        return AudioProcessor().convert_format(source, dest / f'{title}.{mode}', mode,
+                                               bitrate=bitrate, cancel=cancel)

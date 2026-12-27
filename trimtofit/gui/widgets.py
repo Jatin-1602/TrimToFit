@@ -1,173 +1,133 @@
 import customtkinter as ctk
-from typing import Callable, Union
+from typing import Callable, Optional
+
+from trimtofit.utils.timecode import format_time, parse_time
+
+ERROR_BORDER = "#d9534f"
 
 
-class Spinbox(ctk.CTkFrame):
+class TimeField(ctk.CTkEntry):
+    """A typed time such as 1:23.450.
+
+    Accepts 10.5, 0:10.5 or 1:02:03.25. Enter or leaving the field applies it.
+    Mouse wheel and Up/Down nudge by 0.1 s, with Shift by 1 s.
+    on_change(ms) is called with each valid new value.
     """
-    A custom Spinbox widget (Entry + Up/Down buttons) to handle integer input.
-    """
 
-    def __init__(
-        self,
-        *args,
-        width: int = 100,
-        height: int = 32,
-        min_val: int = 0,
-        max_val: int = 100,
-        step_size: int = 1,
-        digits: int = 2,
-        command: Callable[[int], None] = None,
-        **kwargs,
-    ):
-        super().__init__(*args, width=width, height=height, **kwargs)
-        self.min_val = min_val
-        self.max_val = max_val
-        self.step_size = step_size
-        self.digits = digits
-        self.command = command
+    def __init__(self, master, on_change: Callable[[int], None], width: int = 112, **kwargs):
+        super().__init__(master, width=width, justify="center", **kwargs)
+        self.on_change = on_change
+        self.hours = False
+        self._ms = 0
+        self._normal_border = self.cget("border_color")
+        self.set_ms(0)
+        self.bind("<Return>", self._commit)
+        self.bind("<FocusOut>", self._commit)
+        self.bind("<Up>", lambda e: self._nudge(e, +1))
+        self.bind("<Down>", lambda e: self._nudge(e, -1))
+        self.bind("<MouseWheel>", lambda e: self._nudge(e, 1 if e.delta > 0 else -1))
 
-        self.configure(fg_color=("gray78", "gray28"))
+    @property
+    def invalid(self) -> bool:
+        return self.cget("border_color") == ERROR_BORDER
 
-        self.grid_columnconfigure(0, weight=1)  # Entry
-        self.grid_columnconfigure(1, weight=0)  # Button column
-        self.grid_rowconfigure(0, weight=1)
+    def get_ms(self) -> int:
+        return self._ms
 
-        # Entry
-        self.entry = ctk.CTkEntry(
-            self,
-            width=width - 30,
-            height=height - 6,
-            border_width=0,
-            justify="center",
-        )
-        self.entry.grid(row=0, column=0, padx=(3, 3), pady=3, sticky="ew")
-        self.entry.insert(0, f"{min_val:0{digits}d}")
-        self.entry.bind("<FocusOut>", self.validate)
-        self.entry.bind("<Return>", self.validate)
+    def set_ms(self, ms: int):
+        """Show a value without calling on_change."""
+        self._ms = max(0, int(ms))
+        if self.cget("state") == "disabled":
+            self.configure(state="normal")
+            self._show()
+            self.configure(state="disabled")
+        else:
+            self._show()
 
-        # Buttons Column
-        self.btn_frame = ctk.CTkFrame(self, fg_color="transparent", width=25)
-        self.btn_frame.grid(row=0, column=1, padx=(0, 3), pady=3, sticky="ns")
+    def _show(self):
+        self.delete(0, "end")
+        self.insert(0, format_time(self._ms, self.hours))
+        self.configure(border_color=self._normal_border)
 
-        btn_height = (height - 8) // 2
-
-        self.add_button = ctk.CTkButton(
-            self.btn_frame,
-            text="^",
-            width=25,
-            height=btn_height,
-            command=self.add,
-            fg_color="gray40",
-            hover_color="gray30",
-        )
-        self.add_button.pack(side="top", pady=(0, 1))
-
-        self.subtract_button = ctk.CTkButton(
-            self.btn_frame,
-            text="v",
-            width=25,
-            height=btn_height,
-            command=self.subtract,
-            fg_color="gray40",
-            hover_color="gray30",
-        )
-        self.subtract_button.pack(side="bottom", pady=(1, 0))
-
-    def add(self):
+    def _commit(self, event=None):
+        if self.cget("state") == "disabled":
+            return
         try:
-            val = int(self.entry.get()) + self.step_size
-            if val > self.max_val:
-                val = (
-                    self.min_val
-                )  # Loop is okay for time (seconds/minutes), but optional.
-                # However, industry standard suggests clamping or looping depending on context.
-                # For seconds/minutes, looping 59 -> 0 is expected.
-                # I will keep the loop behavior as it was in original but make it explicit.
-            self.set_val(val)
+            ms = parse_time(self.get())
         except ValueError:
-            self.set_val(self.min_val)
+            self.configure(border_color=ERROR_BORDER)
+            return
+        changed = ms != self._ms
+        self.set_ms(ms)
+        if changed:
+            self.on_change(ms)
 
-    def subtract(self):
-        try:
-            val = int(self.entry.get()) - self.step_size
-            if val < self.min_val:
-                val = self.max_val
-            self.set_val(val)
-        except ValueError:
-            self.set_val(self.min_val)
+    def _nudge(self, event, direction):
+        if self.cget("state") == "disabled":
+            return "break"
+        step = 1000 if event.state & 0x0001 else 100   # Shift held
+        self.set_ms(self._ms + direction * step)
+        self.on_change(self._ms)
+        return "break"
 
-    def set_val(self, val: int):
-        self.entry.delete(0, "end")
-        self.entry.insert(0, f"{val:0{self.digits}d}")
-        if self.command:
-            self.command(val)
 
-    def validate(self, event=None):
-        try:
-            val = int(self.entry.get())
-            # Clamp on direct entry
-            val = max(self.min_val, min(val, self.max_val))
-            self.set_val(val)
-        except ValueError:
-            self.set_val(self.min_val)
+def audio_ext(path) -> str:
+    """The file's extension if it is a supported audio output, else .mp3."""
+    from pathlib import Path
+    from trimtofit.core.audio_processor import FORMATS
+    suffix = Path(path).suffix.lower()
+    return suffix if suffix[1:] in FORMATS else ".mp3"
+
+
+QUALITIES = {"Match source": None, "128 kbps": 128000, "192 kbps": 192000,
+             "256 kbps": 256000, "320 kbps": 320000}
+LOSSY = {"mp3", "m4a", "aac"}
+SAME = "Same as source"
+
+
+class OutputOptions(ctk.CTkFrame):
+    """Format and quality choice for a saved file."""
+
+    def __init__(self, master, formats, allow_same=True, default=None, extra=(), **kwargs):
+        super().__init__(master, fg_color="transparent", **kwargs)
+        self.extra = list(extra)
+        values = ([SAME] if allow_same else []) + [f.upper() for f in formats] + self.extra
+        ctk.CTkLabel(self, text="Format").pack(side="left", padx=(0, 6))
+        self.format_combo = ctk.CTkComboBox(self, values=values, state="readonly", width=170,
+                                            command=lambda _: self._sync())
+        self.format_combo.set(default.upper() if default else values[0])
+        self.format_combo.pack(side="left", padx=(0, 16))
+        ctk.CTkLabel(self, text="Quality").pack(side="left", padx=(0, 6))
+        self.quality_combo = ctk.CTkComboBox(self, values=list(QUALITIES), state="readonly",
+                                             width=140)
+        self.quality_combo.set("Match source")
+        self.quality_combo.pack(side="left")
+        self._sync()
+
+    def choice(self) -> str:
+        return self.format_combo.get()
+
+    def get_format(self, source: Optional[str] = None) -> str:
+        """Lower-case extension, the source's own for "Same as source", or an extra label."""
+        value = self.format_combo.get()
+        if value == SAME:
+            return audio_ext(source or "")[1:]
+        if value in self.extra:
+            return value
+        return value.lower()
+
+    def get_bitrate(self) -> Optional[int]:
+        return QUALITIES[self.quality_combo.get()]
+
+    def _sync(self):
+        value = self.format_combo.get()
+        lossy = value == SAME or value.lower() in LOSSY
+        self.quality_combo.configure(state="readonly" if lossy else "disabled")
 
     def set_state(self, state: str):
-        for widget in (self.entry, self.add_button, self.subtract_button):
-            widget.configure(state=state)
-
-    def get(self) -> int:
-        try:
-            return max(self.min_val, min(int(self.entry.get()), self.max_val))
-        except ValueError:
-            return self.min_val
-
-
-class TimeInputFrame(ctk.CTkFrame):
-    """
-    A helper class that provides a HH:MM:SS input group using Spinboxes.
-    """
-
-    def __init__(self, master, **kwargs):
-        super().__init__(master, **kwargs)
-
-        self.configure(fg_color="transparent")
-
-        # Layout
-        self.grid_rowconfigure(0, weight=1)
-        self.grid_columnconfigure((0, 2, 4), weight=0)  # Spinboxes
-        self.grid_columnconfigure((1, 3), weight=0)  # Separators
-
-        # Hours (0-99), enough for long recordings
-        self.hh_spin = Spinbox(self, width=60, min_val=0, max_val=99)
-        self.hh_spin.grid(row=0, column=0, padx=2)
-
-        # Sep
-        ctk.CTkLabel(self, text=":", font=("Roboto", 16, "bold")).grid(row=0, column=1)
-
-        # Minutes (0-59)
-        self.mm_spin = Spinbox(self, width=60, min_val=0, max_val=59)
-        self.mm_spin.grid(row=0, column=2, padx=2)
-
-        # Sep
-        ctk.CTkLabel(self, text=":", font=("Roboto", 16, "bold")).grid(row=0, column=3)
-
-        # Seconds (0-59)
-        self.ss_spin = Spinbox(self, width=60, min_val=0, max_val=59)
-        self.ss_spin.grid(row=0, column=4, padx=2)
-
-        # Sep
-        ctk.CTkLabel(self, text=".", font=("Roboto", 16, "bold")).grid(row=0, column=5)
-
-        # Milliseconds (0-999). Arrows step by 100 ms; type any value.
-        self.ms_spin = Spinbox(self, width=70, min_val=0, max_val=999, step_size=100, digits=3)
-        self.ms_spin.grid(row=0, column=6, padx=2)
-
-    def set_state(self, state: str):
-        for spin in (self.hh_spin, self.mm_spin, self.ss_spin, self.ms_spin):
-            spin.set_state(state)
-
-    def get_milliseconds(self) -> int:
-        h = self.hh_spin.get()
-        m = self.mm_spin.get()
-        s = self.ss_spin.get()
-        return ((h * 3600) + (m * 60) + s) * 1000 + self.ms_spin.get()
+        if state == "disabled":
+            self.format_combo.configure(state="disabled")
+            self.quality_combo.configure(state="disabled")
+        else:
+            self.format_combo.configure(state="readonly")
+            self._sync()

@@ -12,8 +12,12 @@ def clean_title(title):
     return title
 
 
-def publish(staged, destination):
+def publish(staged, destination, overwrite=False):
+    """Move a finished file into place. A new name is chosen unless overwrite is set."""
     destination = Path(destination)
+    if overwrite:
+        os.replace(staged, destination)
+        return str(destination)
     for n in range(10000):
         candidate = destination if not n else destination.with_name(
             f'{destination.stem}_{n}{destination.suffix}')

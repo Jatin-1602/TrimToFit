@@ -2,6 +2,7 @@ import customtkinter as ctk
 from tkinter import messagebox
 
 from trimtofit.core.audio_processor import AudioProcessor
+from trimtofit.gui.icons import icon
 from trimtofit.gui.views import (
     TrimView,
     SpeedView,
@@ -14,13 +15,23 @@ from trimtofit.utils.system_utils import check_ffmpeg_availability
 ctk.set_appearance_mode("Dark")
 ctk.set_default_color_theme("blue")
 
+ACCENT = "#3B8ED0"
+NAV = [  # key, label, view class
+    ("trim", "Trim", TrimView),
+    ("speed", "Speed", SpeedView),
+    ("convert", "Convert", FormatView),
+    ("merge", "Merge", MergerView),
+    ("youtube", "YouTube", DownloaderView),
+]
+
 
 class AudioTrimmerApp(ctk.CTk):
     def __init__(self):
         super().__init__()
 
         self.title("TrimToFit - Audio Suite")
-        self.geometry("1000x700")
+        self.geometry("1120x800")
+        self.minsize(980, 700)
 
         if not check_ffmpeg_availability():
             messagebox.showwarning(
@@ -38,74 +49,50 @@ class AudioTrimmerApp(ctk.CTk):
 
         self.create_sidebar()
         self.create_content_area()
+        self.protocol("WM_DELETE_WINDOW", self.on_close)
 
         # Select first view by default
-        self.select_trim_view()
+        self.show("trim")
 
     def create_sidebar(self):
-        self.sidebar_frame = ctk.CTkFrame(self, width=200, corner_radius=0)
+        self.sidebar_frame = ctk.CTkFrame(self, width=190, corner_radius=0)
         self.sidebar_frame.grid(row=0, column=0, sticky="nsew")
-        self.sidebar_frame.grid_rowconfigure(6, weight=1)
+        self.sidebar_frame.grid_columnconfigure(1, weight=1)
+        self.sidebar_frame.grid_rowconfigure(len(NAV) + 1, weight=1)
 
         self.logo_label = ctk.CTkLabel(
-            self.sidebar_frame, text="TrimToFit", font=("Roboto", 20, "bold")
+            self.sidebar_frame, text="TrimToFit", font=("Roboto", 22, "bold")
         )
-        self.logo_label.grid(row=0, column=0, padx=20, pady=(20, 10))
+        self.logo_label.grid(row=0, column=0, columnspan=2, padx=20, pady=(24, 18))
 
-        self.trim_btn = ctk.CTkButton(
-            self.sidebar_frame,
-            text="✂️ Audio Trimmer",
-            command=self.select_trim_view,
-            fg_color="transparent",
-            text_color=("gray10", "gray90"),
-            hover_color=("gray70", "gray30"),
-            anchor="w",
-        )
-        self.trim_btn.grid(row=1, column=0, padx=20, pady=10, sticky="ew")
+        self.nav_buttons, self.nav_bars = {}, {}
+        for row, (key, label, _) in enumerate(NAV, start=1):
+            bar = ctk.CTkFrame(self.sidebar_frame, width=4, height=36, corner_radius=2,
+                               fg_color="transparent")
+            bar.grid(row=row, column=0, padx=(8, 0), pady=3, sticky="ns")
+            btn = ctk.CTkButton(
+                self.sidebar_frame,
+                text=label,
+                image=icon(key),
+                compound="left",
+                anchor="w",
+                height=40,
+                corner_radius=8,
+                font=("Roboto", 14),
+                fg_color="transparent",
+                text_color=("gray10", "gray90"),
+                hover_color=("gray75", "gray25"),
+                command=lambda k=key: self.show(k),
+            )
+            btn.grid(row=row, column=1, padx=(6, 14), pady=3, sticky="ew")
+            self.nav_buttons[key], self.nav_bars[key] = btn, bar
 
-        self.speed_btn = ctk.CTkButton(
-            self.sidebar_frame,
-            text="⏩ Speed Control",
-            command=self.select_speed_view,
-            fg_color="transparent",
-            text_color=("gray10", "gray90"),
-            hover_color=("gray70", "gray30"),
-            anchor="w",
-        )
-        self.speed_btn.grid(row=2, column=0, padx=20, pady=10, sticky="ew")
-
-        self.format_btn = ctk.CTkButton(
-            self.sidebar_frame,
-            text="🔄 Format Converter",
-            command=self.select_format_view,
-            fg_color="transparent",
-            text_color=("gray10", "gray90"),
-            hover_color=("gray70", "gray30"),
-            anchor="w",
-        )
-        self.format_btn.grid(row=3, column=0, padx=20, pady=10, sticky="ew")
-
-        self.merger_btn = ctk.CTkButton(
-            self.sidebar_frame,
-            text="➕ Audio Merger",
-            command=self.select_merger_view,
-            fg_color="transparent",
-            text_color=("gray10", "gray90"),
-            hover_color=("gray70", "gray30"),
-            anchor="w",
-        )
-        self.merger_btn.grid(row=4, column=0, padx=20, pady=10, sticky="ew")
-
-        self.dl_btn = ctk.CTkButton(
-            self.sidebar_frame,
-            text="⬇️ YouTube",
-            command=self.select_downloader_view,
-            fg_color="transparent",
-            text_color=("gray10", "gray90"),
-            hover_color=("gray70", "gray30"),
-            anchor="w",
-        )
-        self.dl_btn.grid(row=5, column=0, padx=20, pady=10, sticky="ew")
+        # Older names, kept so existing code and tests keep working
+        self.trim_btn = self.nav_buttons["trim"]
+        self.speed_btn = self.nav_buttons["speed"]
+        self.format_btn = self.nav_buttons["convert"]
+        self.merger_btn = self.nav_buttons["merge"]
+        self.dl_btn = self.nav_buttons["youtube"]
 
     def create_content_area(self):
         self.content_frame = ctk.CTkFrame(self, corner_radius=0, fg_color="transparent")
@@ -113,69 +100,40 @@ class AudioTrimmerApp(ctk.CTk):
         self.content_frame.grid_rowconfigure(0, weight=1)
         self.content_frame.grid_columnconfigure(0, weight=1)
 
-        # Instantiate views
-        self.trim_view = TrimView(
-            self.content_frame, self.processor, fg_color="transparent"
-        )
-        self.speed_view = SpeedView(
-            self.content_frame, self.processor, fg_color="transparent"
-        )
-        self.format_view = FormatView(
-            self.content_frame, self.processor, fg_color="transparent"
-        )
-        self.merger_view = MergerView(
-            self.content_frame, self.processor, fg_color="transparent"
-        )
-        self.dl_view = DownloaderView(
-            self.content_frame, self.processor, fg_color="transparent"
-        )
+        self.views = {key: cls(self.content_frame, self.processor, fg_color="transparent")
+                      for key, _, cls in NAV}
+        self.trim_view = self.views["trim"]
+        self.speed_view = self.views["speed"]
+        self.format_view = self.views["convert"]
+        self.merger_view = self.views["merge"]
+        self.dl_view = self.views["youtube"]
+
+    def show(self, key):
+        for name, view in self.views.items():
+            if name != key:
+                view.grid_forget()
+        self.views[key].grid(row=0, column=0, sticky="nsew")
+        for name, btn in self.nav_buttons.items():
+            active = name == key
+            btn.configure(fg_color=("gray78", "gray22") if active else "transparent",
+                          font=("Roboto", 14, "bold" if active else "normal"))
+            self.nav_bars[name].configure(fg_color=ACCENT if active else "transparent")
 
     def select_trim_view(self):
-        self.set_button_active(self.trim_btn)
-        self.speed_view.grid_forget()
-        self.format_view.grid_forget()
-        self.merger_view.grid_forget()
-        self.dl_view.grid_forget()
-        self.trim_view.grid(row=0, column=0, sticky="nsew")
+        self.show("trim")
 
     def select_speed_view(self):
-        self.set_button_active(self.speed_btn)
-        self.trim_view.grid_forget()
-        self.format_view.grid_forget()
-        self.merger_view.grid_forget()
-        self.dl_view.grid_forget()
-        self.speed_view.grid(row=0, column=0, sticky="nsew")
+        self.show("speed")
 
     def select_format_view(self):
-        self.set_button_active(self.format_btn)
-        self.trim_view.grid_forget()
-        self.speed_view.grid_forget()
-        self.merger_view.grid_forget()
-        self.dl_view.grid_forget()
-        self.format_view.grid(row=0, column=0, sticky="nsew")
+        self.show("convert")
 
     def select_merger_view(self):
-        self.set_button_active(self.merger_btn)
-        self.trim_view.grid_forget()
-        self.speed_view.grid_forget()
-        self.format_view.grid_forget()
-        self.dl_view.grid_forget()
-        self.merger_view.grid(row=0, column=0, sticky="nsew")
+        self.show("merge")
 
     def select_downloader_view(self):
-        self.set_button_active(self.dl_btn)
-        self.trim_view.grid_forget()
-        self.speed_view.grid_forget()
-        self.format_view.grid_forget()
-        self.merger_view.grid_forget()
-        self.dl_view.grid(row=0, column=0, sticky="nsew")
+        self.show("youtube")
 
-    def set_button_active(self, btn):
-        # Reset all
-        self.trim_btn.configure(fg_color="transparent")
-        self.speed_btn.configure(fg_color="transparent")
-        self.format_btn.configure(fg_color="transparent")
-        self.merger_btn.configure(fg_color="transparent")
-        self.dl_btn.configure(fg_color="transparent")
-        # Set active
-        btn.configure(fg_color=("gray75", "gray25"))
+    def on_close(self):
+        self.trim_view.stop_all()
+        self.destroy()

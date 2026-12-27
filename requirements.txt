@@ -2,3 +2,6 @@ customtkinter==5.2.2
 yt-dlp[default]>=2026.12.12
 deno==2.9.10; sys_platform == "win32" and platform_machine == "AMD64"
 ffmpeg-binaries==1.1.0; sys_platform == "win32" and platform_machine == "AMD64"
+numpy>=2.0
+sounddevice>=0.5
+pillow>=10.0

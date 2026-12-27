@@ -4,6 +4,7 @@ import math
 from pathlib import Path
 import subprocess
 import tempfile
+import time
 
 from trimtofit.utils.file_utils import publish
 from trimtofit.utils.system_utils import tool
@@ -27,16 +28,41 @@ def notify(callback, value):
         callback(value)
 
 
-def execute(cmd, timeout=None):
-    try:
-        result = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True,
-                                text=True, encoding="utf-8", errors="replace",
-                                timeout=timeout, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
-    except subprocess.TimeoutExpired as exc:
-        raise RuntimeError('Timed out reading the media file.') from exc
-    if result.returncode:
-        raise RuntimeError(result.stderr.strip()[-1200:] or 'Media processing failed.')
-    return result.stdout
+class Cancelled(Exception):
+    """Raised when the user cancels a running job."""
+
+    def __init__(self, message='Cancelled.'):
+        super().__init__(message)
+
+
+def check_cancel(cancel):
+    if cancel is not None and cancel.is_set():
+        raise Cancelled()
+
+
+def execute(cmd, timeout=None, cancel=None):
+    """Run a tool and return its output. cancel is an optional threading.Event that stops it."""
+    check_cancel(cancel)
+    proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace",
+                            creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+    deadline = None if timeout is None else time.monotonic() + timeout
+    while True:
+        try:
+            out, err = proc.communicate(timeout=.2)
+            break
+        except subprocess.TimeoutExpired:
+            stop = cancel is not None and cancel.is_set()
+            late = deadline is not None and time.monotonic() > deadline
+            if stop or late:
+                proc.kill()
+                proc.communicate()
+                if stop:
+                    raise Cancelled()
+                raise RuntimeError('Timed out reading the media file.')
+    if proc.returncode:
+        raise RuntimeError(err.strip()[-1200:] or 'Media processing failed.')
+    return out
 
 
 def probe(path, video=False):
@@ -82,12 +108,15 @@ def _audio_bitrate(audio, info, streams):
     return None
 
 
-def encoder_args(ext, sources):
-    """Codec options for ext, with the bitrate matched to the best source."""
+def encoder_args(ext, sources, bitrate=None):
+    """Codec options for ext. The bitrate is the one chosen, else matched to the best source."""
     args = list(FORMATS[ext])
     if '-b:a' in args:
         rates = [s['bitrate'] for s in sources if s.get('bitrate')]
-        bps = max(MIN_BITRATE, min(MAX_BITRATE, max(rates))) if rates else DEFAULT_BITRATE
+        if bitrate:
+            bps = max(MIN_BITRATE, min(MAX_BITRATE, int(bitrate)))
+        else:
+            bps = max(MIN_BITRATE, min(MAX_BITRATE, max(rates))) if rates else DEFAULT_BITRATE
         args[args.index('-b:a') + 1] = f'{bps // 1000}k'
     return args
 
@@ -105,7 +134,8 @@ def normalized(ranges, duration):
     return merged
 
 
-def render(paths, output, filters, progress, sources=()):
+def render(paths, output, filters, progress, sources=(), bitrate=None, cancel=None,
+           overwrite=False):
     dest = Path(output).absolute()
     ext = dest.suffix[1:].lower()
     if ext not in FORMATS:
@@ -117,7 +147,7 @@ def render(paths, output, filters, progress, sources=()):
     with tempfile.TemporaryDirectory(prefix='.trim-', dir=dest.parent) as work:
         staged = Path(work) / ('audio.' + ext)
         notify(progress, .35)
-        codec = encoder_args(ext, sources)
+        codec = encoder_args(ext, sources, bitrate)
         tail = ['-sn', '-dn', '-map_chapters', '-1'] + codec + [str(staged)]
         art = sources[0].get('art') if sources else None
         if art is not None and ext in ART_FORMATS:
@@ -125,21 +155,28 @@ def render(paths, output, filters, progress, sources=()):
             if ext == 'mp3':
                 keep_art += ['-id3v2_version', '3']
             try:
-                execute(args + filters + keep_art + tail)
+                execute(args + filters + keep_art + tail, cancel=cancel)
             except RuntimeError:
                 # Some pictures cannot go into some containers. Keep the audio rather than fail.
                 Path(staged).unlink(missing_ok=True)
-                execute(args + filters + ['-vn'] + tail)
+                execute(args + filters + ['-vn'] + tail, cancel=cancel)
         else:
-            execute(args + filters + ['-vn'] + tail)
+            execute(args + filters + ['-vn'] + tail, cancel=cancel)
         notify(progress, .9)
         probe(staged)
-        actual = publish(staged, dest)
+        check_cancel(cancel)
+        actual = publish(staged, dest, overwrite)
     notify(progress, 1.)
     return actual
 
 
 class AudioProcessor:
+    """Editing operations. Each one also accepts these keyword options:
+
+    bitrate   -- bits per second for MP3/M4A/AAC, instead of matching the source
+    cancel    -- threading.Event; setting it stops the job and raises Cancelled
+    overwrite -- replace an existing output file instead of adding a _1 suffix
+    """
     def invert_ranges(self, remove_ranges, total_duration_ms):
         result, cursor = [], 0
         for start, end in normalized(remove_ranges, total_duration_ms):
@@ -151,7 +188,7 @@ class AudioProcessor:
         return result
 
     def process_audio(self, input_path, output_path, remove_ranges_ms,
-                      keep_selected_ranges=False, progress_callback=None):
+                      keep_selected_ranges=False, progress_callback=None, **options):
         notify(progress_callback, .05)
         source = probe(input_path)
         total = source['duration_ms']
@@ -167,25 +204,27 @@ class AudioProcessor:
             graph.append(f'[in{i}]atrim=start={start/1000:.3f}{until},asetpts=PTS-STARTPTS[p{i}]')
         graph.append(''.join(f'[p{i}]' for i in range(count)) + f'concat=n={count}:v=0:a=1[out]')
         return render([input_path], output_path, ['-filter_complex', ';'.join(graph), '-map', '[out]'],
-                      progress_callback, [source])
+                      progress_callback, [source], **options)
 
-    def change_speed(self, input_path, output_path, speed_factor, progress_callback=None):
+    def change_speed(self, input_path, output_path, speed_factor, progress_callback=None,
+                     **options):
         if not math.isfinite(speed_factor) or not 0.5 <= speed_factor <= 2:
             raise ValueError('Choose a speed between 0.5× and 2×.')
         notify(progress_callback, .05)
         source = probe(input_path)
         return render([input_path], output_path, ['-map', '0:a:0', '-af', f'atempo={speed_factor}'],
-                      progress_callback, [source])
+                      progress_callback, [source], **options)
 
-    def convert_format(self, input_path, output_path, target_format, progress_callback=None):
+    def convert_format(self, input_path, output_path, target_format, progress_callback=None,
+                       **options):
         fmt = target_format.lower()
         if fmt not in FORMATS or Path(output_path).suffix.lower() != '.' + fmt:
             raise ValueError('The output extension must match a supported audio format.')
         notify(progress_callback, .05)
         source = probe(input_path)
-        return render([input_path], output_path, ['-map', '0:a:0'], progress_callback, [source])
+        return render([input_path], output_path, ['-map', '0:a:0'], progress_callback, [source], **options)
 
-    def merge_audio_files(self, input_paths, output_path, progress_callback=None):
+    def merge_audio_files(self, input_paths, output_path, progress_callback=None, **options):
         paths = list(input_paths)
         if len(paths) < 2:
             raise ValueError('Select at least two files.')
@@ -200,11 +239,12 @@ class AudioProcessor:
         graph.append(''.join(f'[p{i}]' for i in range(len(paths))) +
                      f'concat=n={len(paths)}:v=0:a=1[out]')
         return render(paths, output_path, ['-filter_complex', ';'.join(graph), '-map', '[out]'],
-                      progress_callback, sources)
+                      progress_callback, sources, **options)
 
     def download_audio_from_youtube(self, youtube_url, output_folder, progress_callback=None):
         return self.download_youtube(youtube_url, output_folder, 'mp3', progress_callback)
 
-    def download_youtube(self, url, folder, mode='mp3', progress_callback=None):
+    def download_youtube(self, url, folder, mode='mp3', progress_callback=None, **options):
+        """options: bitrate, cancel (see render)."""
         from trimtofit.core.youtube import download
-        return download(url, folder, mode, progress_callback)
+        return download(url, folder, mode, progress_callback, **options)

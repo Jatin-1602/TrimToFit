@@ -18,7 +18,7 @@ if exist ".venv\trimtofit-ready" goto :run
 :refresh
 "%PY%" -m pip install --upgrade -r requirements.txt
 if errorlevel 1 goto :failed
-"%PY%" -c "import tkinter, customtkinter, yt_dlp, yt_dlp_ejs"
+"%PY%" -c "import tkinter, customtkinter, yt_dlp, yt_dlp_ejs, numpy, sounddevice, PIL"
 if errorlevel 1 goto :failed
 echo installed> ".venv\trimtofit-ready"
 :run

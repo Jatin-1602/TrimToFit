@@ -2,28 +2,15 @@
 import json
 import os
 from pathlib import Path
-import re
 import sys
 from trimtofit.core.audio_processor import AudioProcessor, FORMATS, execute, probe
 from trimtofit.utils.system_utils import tool
 from trimtofit.utils.file_utils import clean_title
+from trimtofit.utils.timecode import parse_time as milliseconds
 
 
 def send(**message):
     print(json.dumps(message, ensure_ascii=True), flush=True)
-
-
-def milliseconds(value):
-    value = value.strip()
-    if not re.fullmatch(r'(?:\d+:){0,2}\d+(?:\.\d{1,3})?', value):
-        raise ValueError('Use seconds or h:mm:ss.sss, for example 1:15.250.')
-    parts = value.split(':')
-    if any(float(n) >= 60 for n in parts[1:]):
-        raise ValueError('Minutes and seconds after a colon must be below 60.')
-    total = 0.
-    for n in parts:
-        total = 60 * total + float(n)
-    return round(total * 1000)
 
 
 def selections(lines):

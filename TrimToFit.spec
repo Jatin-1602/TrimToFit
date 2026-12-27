@@ -4,7 +4,7 @@ from PyInstaller.utils.hooks import collect_all
 datas = []
 binaries = []
 hiddenimports = []
-for package in ('customtkinter', 'yt_dlp', 'yt_dlp_ejs'):
+for package in ('customtkinter', 'yt_dlp', 'yt_dlp_ejs', '_sounddevice_data'):
     data, binary, hidden = collect_all(package)
     datas += data
     binaries += binary
@@ -16,7 +16,7 @@ a = Analysis(
     pathex=[],
     binaries=binaries,
     datas=datas,
-    hiddenimports=hiddenimports,
+    hiddenimports=hiddenimports + ['sounddevice', '_sounddevice'],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
